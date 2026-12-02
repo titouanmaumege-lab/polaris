@@ -2031,6 +2031,8 @@ function KRCard({ kr, onUpdate, onDelete }) {
   const lc = p >= 100 ? C.green : p >= 60 ? C.accent : p >= 30 ? C.amber : C.red;
   const startEdit = () => { setNom(kr.nom || ""); setD({ depart: String(kr.depart ?? 0), actuelle: String(kr.actuelle ?? kr.depart ?? 0), cible: String(kr.cible ?? 0) }); setEditing(true); };
   const save = () => { onUpdate({ ...kr, nom: nom.trim() || kr.nom, depart: num(d.depart), actuelle: num(d.actuelle), cible: num(d.cible) }); setEditing(false); };
+  // Sauvegarde auto : chaque frappe remonte à l'objectif (lui-même enregistré en continu).
+  useEffect(() => { if (editing) onUpdate({ ...kr, nom: nom.trim() || kr.nom, depart: num(d.depart), actuelle: num(d.actuelle), cible: num(d.cible) }); }, [nom, d]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div style={{ background: C.surface3, borderRadius: 12, padding: "12px 14px", marginBottom: 8, border: `1px solid ${editing ? lc + "66" : C.border}` }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
@@ -2073,7 +2075,17 @@ function KRCard({ kr, onUpdate, onDelete }) {
   );
 }
 
-function ObjectifEditModal({ obj, levelId, allGoals, onUpdate, onDelete, onClose, onRequestCloture }) {
+// Ferme seulement si le clic a commencé ET fini sur le fond : une sélection de texte
+// qui déborde de la fenêtre ne doit plus la fermer.
+function useBackdropClose(onClose) {
+  const down = useRef(false);
+  return {
+    onMouseDown: e => { down.current = e.target === e.currentTarget; },
+    onClick: e => { if (down.current && e.target === e.currentTarget) onClose(); down.current = false; },
+  };
+}
+
+function ObjectifEditModal({ obj, levelId, allGoals, onUpdate, onAutoSave, onDelete, onClose, onRequestCloture }) {
   const [titre, setTitre]   = useState(obj.titre||"");
   const [statut, setStatut] = useState(normObjStatus(obj.statut));
   const [spaces, setSpaces] = useState(obj.spaces||[]);
@@ -2103,9 +2115,17 @@ function ObjectifEditModal({ obj, levelId, allGoals, onUpdate, onDelete, onClose
     const kr={id:uid(),nom:newKR.nom.trim(),depart:parseFloat(newKR.depart)||0,actuelle:parseFloat(newKR.actuelle)||parseFloat(newKR.depart)||0,cible:parseFloat(newKR.cible)||0};
     setKrs(ks=>[...ks,kr]); setNewKR({nom:"",depart:"",actuelle:"",cible:""}); setAddingKR(false);
   };
-  const save = () => { onUpdate({...obj,titre:titre.trim(),statut,spaces,parentId:parentId||undefined,krs,...(ptype?{periode,dateCloture:dateCloture||undefined}:{})}); onClose(); };
+  const build = () => ({...obj,titre:titre.trim()||obj.titre,statut,spaces,parentId:parentId||undefined,krs,...(ptype?{periode,dateCloture:dateCloture||undefined}:{})});
+  const save = () => { onUpdate(build()); onClose(); };
+  // Sauvegarde auto à chaque changement (titre, statut, sphères, rattachement, KR, période).
+  const firstRun = useRef(true);
+  useEffect(() => {
+    if (firstRun.current) { firstRun.current = false; return; }
+    onAutoSave?.(build());
+  }, [titre, statut, spaces, parentId, krs, periode, dateCloture]); // eslint-disable-line react-hooks/exhaustive-deps
+  const bd = useBackdropClose(onClose);
   return (
-    <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.65)",zIndex:300,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+    <div {...bd} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.65)",zIndex:300,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
       <div onClick={e=>e.stopPropagation()} className="slide-up" style={{width:"100%",maxWidth:520,background:C.surface,borderRadius:20,border:`1px solid ${C.border}`,padding:20,maxHeight:"calc(90vh * var(--zk))",overflowY:"auto"}}>
         <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
           <div style={{fontSize:10,color:level?.c,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.1em"}}>{level?.icon} {level?.label}</div>
@@ -2479,7 +2499,9 @@ const lpDate = d => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}` : "");
 function LifePlanTree({ goals, onOpenEdit }) {
   const [showArch, setShowArch] = useState(false);
   const [openMap, setOpenMap] = useState({});
-  const { todos } = useTodos();
+  const [editTodoId, setEditTodoId] = useState(null);
+  const { todos, updateTodo, deleteTodo, toggleDone } = useTodos();
+  const editTodo = editTodoId ? todos.find(t => t.id === editTodoId) : null;
 
   const live = l => (goals[l] || []).filter(o => !o.archived);
   const childrenOf = (o, level) => (LEVEL_CHILD[level] ? live(LEVEL_CHILD[level]).filter(c => c.parentId === o.id) : []);
@@ -2523,7 +2545,7 @@ function LifePlanTree({ goals, onOpenEdit }) {
     const subs = p.sousTaches || [];
     const subDone = subs.filter(s => s.done).length;
     return (
-      <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 9, padding: "8px 11px", borderRadius: 11, background: C.surface3, border: `1px solid ${C.border}`, opacity: p.done ? 0.55 : 1 }}>
+      <div key={p.id} onClick={() => setEditTodoId(p.id)} title="Ouvrir le projet" style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 9, padding: "8px 11px", borderRadius: 11, background: C.surface3, border: `1px solid ${C.border}`, opacity: p.done ? 0.55 : 1 }}>
         <span title={MATRICES[p.matrice]?.label || "Sans matrice"} style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: mc, boxShadow: `0 0 6px ${mc}99` }} />
         <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: C.text, lineHeight: 1.3, textDecoration: p.done ? "line-through" : "none" }}>{p.name}</span>
         {subs.length > 0 && <span style={{ fontSize: 10.5, color: C.muted, fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>{subDone}/{subs.length}</span>}
@@ -2611,7 +2633,7 @@ function LifePlanTree({ goals, onOpenEdit }) {
   const btn = { background: C.surface2, color: C.muted, border: `1px solid ${C.border}`, borderRadius: 999, padding: "6px 13px", fontSize: 12, cursor: "pointer", fontFamily: "inherit" };
 
   return (
-    <div style={{ maxWidth: 820 }}>
+    <div style={{ width: "100%" }}>
       <div style={{ marginBottom: 14 }}>
         <div style={{ fontFamily: "var(--font-display)", fontSize: 20, fontWeight: 800, color: C.text, letterSpacing: "-0.01em" }}>🌳 Life Plan</div>
         <div style={{ fontSize: 12, color: C.muted, marginTop: 3 }}>Du Long Terme au mensuel, avec résultats clés et projets liés. Touche une carte pour la déplier.</div>
@@ -2628,14 +2650,18 @@ function LifePlanTree({ goals, onOpenEdit }) {
 
       {roots.length === 0
         ? <div style={{ fontSize: 13, color: C.muted, textAlign: "center", padding: "48px 0" }}>Aucun objectif. Crée-en et relie-les via « Lié à » entre chronologies.</div>
-        : <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>{roots.map(r => renderNode(r.o, r.level))}</div>}
+        : <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 460px), 1fr))", gap: 12, alignItems: "start" }}>{roots.map(r => renderNode(r.o, r.level))}</div>}
 
       {orphans.length > 0 && (
         <div style={{ marginTop: 22 }}>
           <div style={{ fontSize: 10, fontWeight: 800, color: C.amber, textTransform: "uppercase", letterSpacing: "0.09em", marginBottom: 4 }}>⚠️ Projets sans objectif mensuel en cours</div>
-          <div style={{ fontSize: 11.5, color: C.muted, marginBottom: 8 }}>Rattache-les à un objectif mensuel depuis leur fiche (Todo → modifier).</div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>{orphans.map(renderProject)}</div>
+          <div style={{ fontSize: 11.5, color: C.muted, marginBottom: 8 }}>Touche un projet pour l'ouvrir : planifier, modifier, le rattacher à un objectif mensuel.</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 380px), 1fr))", gap: 5 }}>{orphans.map(renderProject)}</div>
         </div>
+      )}
+
+      {editTodo && (
+        <EditModal item={editTodo} onSave={p => updateTodo(editTodo.id, p)} onDelete={id => deleteTodo(id)} onToggleDone={id => toggleDone(id)} onClose={() => setEditTodoId(null)} />
       )}
 
       {/* ── ARCHIVE — OKR clôturés (anciens objectifs + key results) */}
@@ -2825,6 +2851,7 @@ function ObjectifsModule({ initialTab = "lt" }) {
         <ObjectifEditModal
           obj={editObj} levelId={editLevel} allGoals={goals}
           onUpdate={u=>{save({...goals,[editLevel]:(goals[editLevel]||[]).map(o=>o.id===u.id?u:o)});setEditObj(null);}}
+          onAutoSave={u=>{const cur=getLS("lp_goals",NOTION_GOALS);save({...cur,[editLevel]:(cur[editLevel]||[]).map(o=>o.id===u.id?u:o)});}}
           onDelete={id=>{save({...goals,[editLevel]:(goals[editLevel]||[]).filter(o=>o.id!==id)});setEditObj(null);}}
           onClose={()=>setEditObj(null)}
           onRequestCloture={(o,lvl)=>setCloture({id:o.id,lvl})}
@@ -3491,9 +3518,10 @@ function EditModal({item, onSave, onDelete, onToggleDone, onClose}) {
     setNewSubName("");
   };
   const GTD_TYPES=[["inbox","📥 Inbox"],["projet","🔴 Projet"],["memo","📝 Mémo"],["check","✅ Check Task"],["waiting","⏳ Waiting For"],["someday","💭 Someday"]];
+  const bd = useBackdropClose(onClose);
 
   return (
-    <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.65)",zIndex:100,display:"flex",alignItems:"center",justifyContent:"center",padding:"16px"}}>
+    <div {...bd} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.65)",zIndex:100,display:"flex",alignItems:"center",justifyContent:"center",padding:"16px"}}>
       <div onClick={e=>e.stopPropagation()} className="slide-up" style={{width:"100%",maxWidth:520,background:C.surface,borderRadius:20,border:`1px solid ${C.border}`,padding:20,maxHeight:"calc(85vh * var(--zk))",overflowY:"auto"}}>
         <input autoFocus value={form.name} onChange={e=>set({name:e.target.value})}
           style={{width:"100%",background:"transparent",border:"none",borderBottom:`1px solid ${C.borderMid}`,color:C.text,fontSize:17,fontWeight:600,fontFamily:"inherit",outline:"none",padding:"4px 0",boxSizing:"border-box",marginBottom:16}}/>
