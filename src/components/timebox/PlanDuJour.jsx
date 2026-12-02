@@ -634,11 +634,10 @@ export function PlanDuJour({ today, todos, updateTodo, addTodo, batchTodos, togg
     // Événement Google avec catégorie = fond plein de sa couleur + symbole de la catégorie.
     // Tâche To-do = fond teinté, bord en pointillés, étoile ★ (symbole Polaris).
     const sph = isG ? P.spheres[it.e.sphere] : null;
-    // Posé dans un autre : décalé à droite de son hôte (dont le titre reste lisible à gauche).
-    const inset = it.depth ? 1 - Math.pow(0.66, it.depth) : 0;
-    const L = it.lane * 100 / it.lanes, W = 100 / it.lanes;
+    // Posé dans un autre : toute la largeur du jour, par-dessus son hôte (juste la bordure de l'hôte visible à gauche).
+    const L = it.depth ? 0 : it.lane * 100 / it.lanes, W = it.depth ? 100 : 100 / it.lanes, pad = it.depth ? 6 * it.depth : 0;
     const style = {
-      top: topOf(a) + 1, height: h, left: `calc(${L + W * inset}% + 2px)`, width: `calc(${W * (1 - inset)}% - 4px)`,
+      top: topOf(a) + 1, height: h, left: `calc(${L}% + ${2 + pad}px)`, width: `calc(${W}% - ${4 + pad}px)`,
       background: it.depth && !isG ? `linear-gradient(${col}38, ${col}38), #17131f` : isG ? col + (sph ? "cc" : "33") : col + "30", borderColor: isG ? col + "aa" : col + "cc", borderLeftColor: col, borderStyle: isG ? "solid" : "dashed", "--c": col,
     };
     const pk = isG ? (sph ? pictoOf(it.e.sphere, sph) : null) : "star";

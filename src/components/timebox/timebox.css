@@ -121,7 +121,7 @@
 .tb-card.is-done { opacity: 0.55; }
 .tb-card.is-done .tb-card-n { text-decoration: line-through; }
 /* Tâche dans une tâche : l'hôte (ex. USAL) prend des hachures = « sur place, dispo pour bosser »,
-   la tâche posée dedans flotte au-dessus, décalée à droite, avec une ombre. */
+   la tâche posée dedans flotte au-dessus, sur toute la largeur du jour, avec une ombre. */
 .tb-card.is-host { background-image: repeating-linear-gradient(135deg, transparent 0 7px, rgba(255,255,255,0.13) 7px 9px) !important; }
 .tb-card.is-host:hover { z-index: 1; }
 .tb-card.is-nested { z-index: 4; box-shadow: -4px 3px 12px rgba(0,0,0,0.5); backdrop-filter: blur(2px); }
