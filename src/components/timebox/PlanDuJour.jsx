@@ -43,6 +43,43 @@ function loadUi(key = UI_KEY, def = {}) {
   return out;
 }
 
+// [a,b] contient [x,y] ou l'inverse : une tâche posée dans un créneau.
+const within = (a, b, x, y) => a >= x && b <= y;
+const nests = (a, b, x, y) => within(a, b, x, y) || within(x, y, a, b);
+
+// Éléments posés dans un autre : on garde l'hôte le plus petit qui les contient.
+// À durée égale, l'événement Google (ou le premier) reste l'hôte.
+function nestOf(items) {
+  const host = {};
+  items.forEach((it, i) => {
+    let best = null;
+    items.forEach((h, j) => {
+      if (i === j || !within(it.a, it.b, h.a, h.b)) return;
+      if (h.a === it.a && h.b === it.b && !(h.kind === "g" && it.kind !== "g") && !(h.kind === it.kind && j < i)) return;
+      if (!best || h.b - h.a < best.b - best.a) best = h;
+    });
+    if (best) host[it.key] = best.key;
+  });
+  return host;
+}
+
+// Colonnes côte à côte pour les éléments qui se chevauchent, et les éléments
+// posés dans un autre dessinés par-dessus, décalés à droite de leur hôte.
+function layoutNested(items) {
+  const host = nestOf(items);
+  const hosts = new Set(Object.values(host));
+  const top = layout(items.filter(it => !host[it.key]));
+  const pos = Object.fromEntries(top.map(it => [it.key, it]));
+  const out = [...top];
+  const depth = k => (host[k] ? 1 + depth(host[k]) : 0);
+  const root = k => (host[k] ? root(host[k]) : k);
+  items.filter(it => host[it.key]).forEach(it => {
+    const r = pos[root(it.key)];
+    if (r) out.push({ ...it, lane: r.lane, lanes: r.lanes, depth: depth(it.key) });
+  });
+  return out.map(it => ({ ...it, isHost: hosts.has(it.key) }));
+}
+
 // Colonnes côte à côte pour les éléments qui se chevauchent.
 function layout(items) {
   const sorted = [...items].sort((x, y) => x.a - y.a || x.b - y.b);
@@ -298,14 +335,18 @@ export function PlanDuJour({ today, todos, updateTodo, addTodo, batchTodos, togg
   const plannedMin = plannedAll.reduce((a, t) => a + t.slotMin, 0);
   const dayMin = (END_H - START_H) * 60 * (view === "m" ? 0 : days.length);
   const fixedMin = view === "m" ? 0 : days.reduce((tot, ds) => tot + fixedOf(ds).reduce((a, f) => a + Math.max(0, Math.min(f.b, END_H * 60) - Math.max(f.a, START_H * 60)), 0), 0);
-  const freeMin = Math.max(0, dayMin - fixedMin - plannedMin);
+  // Une tâche posée dans un événement ne prend pas de temps libre en plus.
+  const nestedMin = view === "m" ? 0 : plannedAll.filter(t => fixedOf(t.slotDate).some(f => within(t.slotStart, t.slotStart + t.slotMin, f.a, f.b))).reduce((a, t) => a + t.slotMin, 0);
+  const freeMin = Math.max(0, dayMin - fixedMin - (plannedMin - nestedMin));
 
   // ── Tâches : poser / déplacer / durée (pas de chevauchement avec un autre élément)
+  // Une tâche peut se poser entièrement DANS un créneau (ex. USAL 15 h – 20 h) : seul le chevauchement partiel est refusé.
   const clash = (ds, start, min, ignoreId) => {
     const end = start + min;
     if (start < START_H * 60 || end > END_H * 60) return `Hors de la grille ${START_H} h – ${END_H} h`;
-    if (fixedOf(ds).some(f => start < f.b && end > f.a)) return "Créneau pris par un événement Google";
-    if (slotsOf(todos, ds).some(t => t.id !== ignoreId && start < t.slotStart + t.slotMin && end > t.slotStart)) return "Créneau déjà planifié";
+    const bad = (a, b) => start < b && end > a && !nests(start, end, a, b);
+    if (fixedOf(ds).some(f => bad(f.a, f.b))) return "Chevauche un événement Google : pose la tâche entièrement dedans ou à côté";
+    if (slotsOf(todos, ds).some(t => t.id !== ignoreId && bad(t.slotStart, t.slotStart + t.slotMin))) return "Chevauche une tâche : pose-la entièrement dedans ou à côté";
     return "";
   };
   // Annuler (Ctrl/Cmd+Z) : une seule action, la dernière.
@@ -459,7 +500,8 @@ export function PlanDuJour({ today, todos, updateTodo, addTodo, batchTodos, togg
     return { ds: col.dataset.col, min: Math.max(START_H * 60, Math.min(END_H * 60, raw)) };
   };
   const beginDrag = (e, kind, item) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || picked) return; // tâche en main : le clic la pose, même sur un créneau existant
+
     e.stopPropagation();
     const loc = locate(e.clientX, e.clientY);
     if (!loc) return;
@@ -518,7 +560,7 @@ export function PlanDuJour({ today, todos, updateTodo, addTodo, batchTodos, togg
   }, []);
 
   const onColClick = (e, ds) => {
-    if (!picked || e.target.closest("[data-item]")) return;
+    if (!picked) return;
     const loc = locate(e.clientX, e.clientY);
     if (loc && place(picked, ds, snap(loc.min), ui.dur)) setPicked(null);
   };
@@ -592,9 +634,12 @@ export function PlanDuJour({ today, todos, updateTodo, addTodo, batchTodos, togg
     // Événement Google avec catégorie = fond plein de sa couleur + symbole de la catégorie.
     // Tâche To-do = fond teinté, bord en pointillés, étoile ★ (symbole Polaris).
     const sph = isG ? P.spheres[it.e.sphere] : null;
+    // Posé dans un autre : décalé à droite de son hôte (dont le titre reste lisible à gauche).
+    const inset = it.depth ? 1 - Math.pow(0.66, it.depth) : 0;
+    const L = it.lane * 100 / it.lanes, W = 100 / it.lanes;
     const style = {
-      top: topOf(a) + 1, height: h, left: `calc(${it.lane * 100 / it.lanes}% + 2px)`, width: `calc(${100 / it.lanes}% - 4px)`,
-      background: isG ? col + (sph ? "cc" : "33") : col + "30", borderColor: isG ? col + "aa" : col + "cc", borderLeftColor: col, borderStyle: isG ? "solid" : "dashed", "--c": col,
+      top: topOf(a) + 1, height: h, left: `calc(${L + W * inset}% + 2px)`, width: `calc(${W * (1 - inset)}% - 4px)`,
+      background: it.depth && !isG ? `linear-gradient(${col}38, ${col}38), #17131f` : isG ? col + (sph ? "cc" : "33") : col + "30", borderColor: isG ? col + "aa" : col + "cc", borderLeftColor: col, borderStyle: isG ? "solid" : "dashed", "--c": col,
     };
     const pk = isG ? (sph ? pictoOf(it.e.sphere, sph) : null) : "star";
     const item = { ...it, ds, noDrag: !draggable };
@@ -602,7 +647,7 @@ export function PlanDuJour({ today, todos, updateTodo, addTodo, batchTodos, togg
     const t = it.kind === "g" ? it.e.title : it.t.name;
     const link = isG ? it.e.link : null;
     return (
-      <div key={it.key} data-item className={"tb-card" + (isG ? " is-g" : " is-t") + (past ? " is-past" : "") + (done ? " is-done" : "") + (sel ? " is-sel" : "") + (draggable ? " is-drag" : "") + (ghost && ghost.key === it.key && ghost.kind !== "create" ? " is-lifted" : "")} style={style}
+      <div key={it.key} data-item className={"tb-card" + (isG ? " is-g" : " is-t") + (it.isHost ? " is-host" : "") + (it.depth ? " is-nested" : "") + (past ? " is-past" : "") + (done ? " is-done" : "") + (sel ? " is-sel" : "") + (draggable ? " is-drag" : "") + (ghost && ghost.key === it.key && ghost.kind !== "create" ? " is-lifted" : "")} style={style}
         onMouseDown={e => beginDrag(e, "move", item)}>
         {(pk || sph) && <span className="tb-wm" aria-hidden style={{ color: isG ? "#fff" : col }}>{pk ? <Picto k={pk} size={44} fill={!isG} /> : sph.label.split(" ")[0]}</span>}
         <div className={"tb-card-in" + (small ? " is-small" : "")}>
@@ -659,7 +704,7 @@ export function PlanDuJour({ today, todos, updateTodo, addTodo, batchTodos, togg
             <div key={ds} data-col={ds} className={"tb-col" + (ds === today ? " is-today" : "")} style={{ height: gh }}
               onMouseDown={e => beginCreate(e, ds)} onClick={e => onColClick(e, ds)} onDragOver={e => e.preventDefault()} onDrop={e => onColDrop(e, ds)}>
               {Array.from({ length: END_H - START_H }, (_, i) => <div key={i} className="tb-hour" style={{ top: i * PX }} />)}
-              {layout(items).map(it => renderItem(it, ds))}
+              {layoutNested(items).map(it => renderItem(it, ds))}
               {g && <div className={"tb-ghost" + (g.kind === "create" ? " is-new" : "")} style={{ top: topOf(g.a), height: Math.max(8, (g.b - g.a) / 60 * PX), borderColor: g.color || "var(--acc)", "--c": g.color || "var(--acc)" }}>{g.title && <b>{g.title}</b>}<span>{hhmm(g.a)} – {hhmm(g.b)}</span></div>}
               {ds === today && nowMin >= START_H * 60 && nowMin < END_H * 60 && <div className="tb-now" style={{ top: topOf(nowMin) }} />}
             </div>

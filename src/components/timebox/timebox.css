@@ -120,6 +120,13 @@
 .tb-card.is-past { opacity: 0.5; }
 .tb-card.is-done { opacity: 0.55; }
 .tb-card.is-done .tb-card-n { text-decoration: line-through; }
+/* Tâche dans une tâche : l'hôte (ex. USAL) prend des hachures = « sur place, dispo pour bosser »,
+   la tâche posée dedans flotte au-dessus, décalée à droite, avec une ombre. */
+.tb-card.is-host { background-image: repeating-linear-gradient(135deg, transparent 0 7px, rgba(255,255,255,0.13) 7px 9px) !important; }
+.tb-card.is-host:hover { z-index: 1; }
+.tb-card.is-nested { z-index: 4; box-shadow: -4px 3px 12px rgba(0,0,0,0.5); backdrop-filter: blur(2px); }
+.tb-card.is-nested:hover { z-index: 5; }
+.tb-card.is-nested.is-sel { z-index: 6; }
 .tb-card-in { padding: 4px 8px; display: flex; flex-direction: column; gap: 1px; height: 100%; }
 .tb-card-in.is-small { flex-direction: row; align-items: center; padding-top: 0; padding-bottom: 0; }
 .tb-card-t { display: flex; align-items: center; gap: 6px; min-width: 0; }
