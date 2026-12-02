@@ -17,6 +17,7 @@ import {
 import { uid } from "./utils/id";
 import { calculateNextOccurrence, toggleDoneIn, applyOps } from "./utils/todoOps";
 import { applyGoalOps } from "./utils/goalOps";
+import { REVIEW_LEVELS, REVIEW_NAME, ALIGN_LEVELS, keyOfDate, lastDayOf, firstDayOf, shiftKey, periodLabel, periodeOf, goalKey, goalsOfPeriod, reviewsOn, findReview, daysOf } from "./utils/periodReview";
 import { runningGoals, isGoalRunning, todoGoalId } from "./utils/goalLinks";
 import { clamp, pct, krPct, KR_BONUS_MAX, krsProgress } from "./utils/math";
 import { getLS, setLS, setSyncContext } from "./utils/storage";
@@ -454,7 +455,7 @@ function WeeklyCalendar() {
   const [addType, setAddType] = useState(null);
   const [toast, setToast] = useState(null); // { id, name }
   const [listSheet, setListSheet] = useState(null); // { title, items }
-  const [monthReview, setMonthReview] = useState(null); // 'YYYY-MM'
+  const [periodReview, setPeriodReview] = useState(null); // { level, key }
   const [boardMeasureRef, boardW] = useBoxWidth();
   const toastTimer = useRef(null);
   // DnD : payload dans un ref (dataTransfer illisible pendant dragover)
@@ -523,6 +524,14 @@ function WeeklyCalendar() {
       closuresByCol[ci].levels.add(lvl);
       closuresByCol[ci].items.push(o);
     });
+  });
+  // Reviews automatiques : dernier jour du mois / trimestre / année, même sans OKR.
+  days7Local.forEach((ds, ci) => {
+    const rv = reviewsOn(ds);
+    if (!rv.length) return;
+    if (!closuresByCol[ci]) closuresByCol[ci] = { levels: new Set(), items: [] };
+    closuresByCol[ci].reviews = rv;
+    rv.forEach(r => closuresByCol[ci].levels.add(r.level));
   });
   const closureCols = Object.keys(closuresByCol).map(Number);
   const CLOTURE_DA = {
@@ -994,17 +1003,8 @@ function WeeklyCalendar() {
   const closureCard = ci => {
     const cell = closuresByCol[ci];
     const da = CLOTURE_DA[closureKind(cell.levels)];
-    // Dernier jour du mois : la carte ouvre la review mensuelle.
-    const ds = days7Local[ci];
-    const [cy, cm] = ds.split("-").map(Number);
-    const reviewMk = cell.levels.has("mensuel") && ds === lastDayOfMonth(cy, cm - 1) ? ds.slice(0, 7) : null;
-    const open = () => setMonthReview(reviewMk);
     return (
-      <div {...(reviewMk ? {
-          role: "button", tabIndex: 0, onClick: open, title: "Ouvrir la review du mois",
-          "aria-label": `Review du mois — ${da.label}`,
-          onKeyDown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } },
-        } : {})} style={{ cursor: reviewMk ? "pointer" : "default",
+      <div onClick={e => e.stopPropagation()} style={{ cursor: "default",
         position:"relative", overflow:"hidden", borderRadius:14, padding:"12px 12px 11px", minHeight:92,
         display:"flex", flexDirection:"column", justifyContent:"center",
         background:`linear-gradient(${da.c}22, ${da.c}22), #120f22`, border:`1px solid ${da.c}77`, boxShadow:`0 0 14px ${da.c}2e`,
@@ -1015,7 +1015,17 @@ function WeeklyCalendar() {
           <span style={{ fontSize:12, fontWeight:900, letterSpacing:"0.03em", color:da.c, lineHeight:1.1 }}>{da.label}</span>
         </div>
         <div style={{ fontSize:10, color:"var(--c-muted)", lineHeight:1.2 }}>{da.sub}</div>
-        <div style={{ fontSize:10, fontWeight:700, color:da.c, marginTop:3 }}>{cell.items.length} OKR{cell.items.length>1?"s":""}{reviewMk ? " · review du mois" : ""}</div>
+        {cell.items.length > 0 && <div style={{ fontSize:10, fontWeight:700, color:da.c, marginTop:3 }}>{cell.items.length} OKR{cell.items.length>1?"s":""}</div>}
+        {(cell.reviews || []).length > 0 && (
+          <div style={{ display:"flex", flexWrap:"wrap", gap:4, marginTop:6 }}>
+            {cell.reviews.map(r => (
+              <button key={r.level} onClick={e => { e.stopPropagation(); setPeriodReview(r); }} title={`Faire la review ${REVIEW_NAME[r.level]}`}
+                style={{ fontSize:10.5, fontWeight:800, padding:"4px 9px", borderRadius:999, border:`1px solid ${da.c}88`, background:`${da.c}22`, color:"#fff", cursor:"pointer", fontFamily:"inherit" }}>
+                🧭 {r.level === "mensuel" ? "Mois" : r.level === "trimestriel" ? "Trimestre" : "Année"}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     );
   };
@@ -1315,7 +1325,7 @@ function WeeklyCalendar() {
         </div>
       </div>
 
-      {monthReview && <MonthlyReviewModal monthKey={monthReview} onClose={() => setMonthReview(null)} />}
+      {periodReview && <PeriodReviewModal level={periodReview.level} pkey={periodReview.key} onClose={() => setPeriodReview(null)} />}
 
       {/* Liste d'un jour / des projets masqués */}
       {listSheet && (
@@ -2757,6 +2767,8 @@ function ObjectifsModule({ initialTab = "lt" }) {
   const doneCount   = items.filter(o=>isObjAchieved(o.statut)).length;
   useEffect(()=>()=>{ if(toastTimer.current) clearTimeout(toastTimer.current); },[]);
   const [monthReview, setMonthReview] = useState(null); // 'YYYY-MM'
+  const [periodReview, setPeriodReview] = useState(null); // { level, key }
+  const [reviewVer, setReviewVer] = useState(0);
   const archiveObj = (id, lvl, patch) => {
     const cur = (goals[lvl]||[]).find(o=>o.id===id);
     const next = {...goals,[lvl]:(goals[lvl]||[]).map(o=>o.id===id?{...o,...patch,archived:true}:o)};
@@ -2784,6 +2796,11 @@ function ObjectifsModule({ initialTab = "lt" }) {
               <span>🌳</span><span>Life Plan</span>
             </button>
           );})()}
+          {(() => { const rv=tab==="review"; return (
+            <button onClick={()=>setTab("review")} style={{flexShrink:0,padding:"8px 16px",borderRadius:999,fontSize:12,fontFamily:"inherit",cursor:"pointer",border:`1px solid ${rv?C.accent:C.borderMid}`,background:rv?GRAD:C.surface2,color:rv?"#fff":C.accent,fontWeight:700,display:"flex",alignItems:"center",gap:6,boxShadow:rv?GLOW_SM:"none"}}>
+              <span>🧭</span><span>Review</span>
+            </button>
+          );})()}
           {LEVELS.map(l=>{
             const cnt=(goals[l.id]||[]).filter(o=>!isObjClosed(o.statut)&&!o.archived).length;
             const active=tab===l.id;
@@ -2796,7 +2813,9 @@ function ObjectifsModule({ initialTab = "lt" }) {
           })}
         </div>
 
-        {tab==="lifeplan" ? (
+        {tab==="review" ? (
+          <ReviewTimeline goals={goals} version={reviewVer} onOpen={(level,key)=>setPeriodReview({level,key})} />
+        ) : tab==="lifeplan" ? (
           <LifePlanTree goals={goals} onOpenEdit={openEdit} />
         ) : (<>
         {/* En-tête niveau + crayon d'ajout */}
@@ -2859,6 +2878,7 @@ function ObjectifsModule({ initialTab = "lt" }) {
       )}
 
       {monthReview&&<MonthlyReviewModal monthKey={monthReview} onClose={()=>setMonthReview(null)} />}
+      {periodReview&&<PeriodReviewModal level={periodReview.level} pkey={periodReview.key} onClose={()=>{setPeriodReview(null);setReviewVer(v=>v+1);setGoals(getLS("lp_goals",NOTION_GOALS));}} onSaved={()=>setReviewVer(v=>v+1)} />}
       {cloture&&(()=>{ const o=(goals[cloture.lvl]||[]).find(x=>x.id===cloture.id); if(!o) return null; return (
         <ClotureModal obj={o} levelId={cloture.lvl} onArchive={archiveObj} onClose={()=>setCloture(null)} />
       );})()}
@@ -6422,69 +6442,82 @@ function monthOkrsAllClosed(goals, mk) {
   return list.length > 0 && list.every(o => o.archived);
 }
 
-function MonthlyReviewModal({ monthKey: mk, onClose, onSaved }) {
+// Review de période (mois, trimestre, année) — 5 étapes, chacune nourrit la suivante :
+// 1 Rappel (ce que j'avais dit changer) → 2 Bilan des objectifs (validé / pourquoi)
+// → 3 Ce qui a marché / ce qui coince → 4 Alignement des niveaux au-dessus + habitudes
+// → 5 Cap suivant (ce que je change + objectifs de la période suivante).
+// Les habitudes ne s'affichent qu'à l'instant T (jusqu'à 10 j après la fin), jamais en archive.
+function MonthlyReviewModal({ monthKey, onClose, onSaved }) {
+  return <PeriodReviewModal level="mensuel" pkey={monthKey} onClose={onClose} onSaved={onSaved} />;
+}
+
+function PeriodReviewModal({ level, pkey, onClose, onSaved }) {
   const C = CF, FONT_D = CF_FONT;
-  const [reviews, setReviews] = useState(() => getLS("lp_monthly_reviews", []));
-  const existing = reviews.find(r => r.monthKey === mk);
-  const [win, setWin]             = useState(existing?.win || "");
-  const [loss, setLoss]           = useState(existing?.loss || "");
-  const [ameliorer, setAmeliorer] = useState(existing?.ameliorer || "");
-  const [note, setNote]           = useState(existing?.note || "");
-  const [saved, setSaved]         = useState(false);
-  const [weekOpen, setWeekOpen]   = useState(null);
-  const [weeklyReviews, setWeeklyReviews] = useState(() => getLS("lp_weekly_reviews", []));
-
-  const habits   = getLS("lp_habits", []);
-  const sessions = getLS("lp_workperf", []);
-  const goals    = getLS("lp_goals", {});
-
-  // Mois en cours : on s'arrête à aujourd'hui (les jours futurs ne comptent pas).
   const today = todayStr();
-  const days = monthDaysLocal(mk).filter(d => d <= today);
-  const habitsPct     = habitsPctOn(habits, days);
-  const byHabit       = habitsPctByHabit(habits, days);
-  const monthSessions = sessionsOn(sessions, days);
-  const workMins      = workMinutes(monthSessions);
-  const typeMap       = minutesBy(monthSessions, "type");
-  const workByType    = Object.fromEntries(MR_TYPES.map(t => [t, typeMap[t] || 0]));
-  const okrs = monthOkrs(goals, mk).map(o => ({
+  const lv = LEVELS.find(l => l.id === level);
+  const [goals, setGoalsState] = useState(() => getLS("lp_goals", {}));
+  const [existing] = useState(() => findReview(getLS("lp_monthly_reviews", []), level, pkey));
+  const [prevReview] = useState(() => findReview(getLS("lp_monthly_reviews", []), level, shiftKey(level, pkey, -1)));
+
+  const objsLive = goalsOfPeriod(goals, level, pkey).map(o => ({
     id: o.id, titre: o.titre, statut: o.statut, progress: okrProgressOf(o),
     krs: (o.krs || []).map(k => ({ nom: k.nom || "", actuelle: k.actuelle ?? k.depart ?? null, cible: k.cible ?? null })),
   }));
-  // Instantané figé : si les OKR ont disparu depuis, on relit celui de la review.
-  const okrsShown = !okrs.length && existing?.okrs?.length ? existing.okrs : okrs;
-  const okrsReached = okrsShown.filter(o => isObjAchieved(o.statut)).length;
-  const mondays = mondaysOfMonth(mk);
-  const weeksDone = mondays.filter(w => weeklyReviews.some(r => r.weekStart === w)).length;
+  const objs = objsLive.length ? objsLive : (existing?.objs || existing?.okrs || []);
 
-  const isDirty = !!(existing || win || loss || ameliorer || note);
+  const rappelText = existing?.rappel?.text ?? (prevReview ? (prevReview.change ?? prevReview.ameliorer ?? "") : "");
+  const [rappelFait, setRappelFait] = useState(existing?.rappel?.fait || "");
+  const [verdicts, setVerdicts] = useState(() => Object.fromEntries(objs.map(o => {
+    const old = (existing?.objs || []).find(x => x.id === o.id);
+    return [o.id, { valide: old?.valide ?? (isObjAchieved(o.statut) ? true : null), pourquoi: old?.pourquoi || "" }];
+  })));
+  const verdictOf = id => verdicts[id] || { valide: null, pourquoi: "" };
+  const setVerdict = (id, p) => setVerdicts(v => ({ ...v, [id]: { ...verdictOf(id), ...p } }));
+  const [win, setWin]       = useState(existing?.win || "");
+  const [loss, setLoss]     = useState(existing?.loss || "");
+  const [align, setAlign]   = useState(existing?.align || {});
+  const setAl = (k, p) => setAlign(a => ({ ...a, [k]: { ...(a[k] || {}), ...p } }));
+  const [change, setChange] = useState(existing?.change ?? existing?.ameliorer ?? "");
+
+  // Instant T : pendant la période et jusqu'à 10 jours après sa fin.
+  const endPlus = new Date(lastDayOf(level, pkey) + "T12:00:00"); endPlus.setDate(endPlus.getDate() + 10);
+  const live = today <= `${endPlus.getFullYear()}-${pad(endPlus.getMonth() + 1)}-${pad(endPlus.getDate())}`;
+  const habits = getLS("lp_habits", []);
+  const days = live ? daysOf(level, pkey, today) : [];
+  const byHabit = live ? habitsPctByHabit(habits, days) : [];
+  const habitsPct = live ? habitsPctOn(habits, days) : null;
+
   const persist = () => {
-    if (!isDirty) return null;
+    const anyVerdict = Object.values(verdicts).some(v => v.valide !== null || v.pourquoi);
+    const anyAlign = Object.values(align).some(a => a && (a.ok !== undefined || a.note));
+    if (!existing && !rappelFait && !win && !loss && !change && !anyVerdict && !anyAlign) return null;
     const all = getLS("lp_monthly_reviews", []);
-    const prev = all.find(r => r.monthKey === mk);
+    const prev = findReview(all, level, pkey);
+    const snap = objs.map(o => ({ ...o, ...verdictOf(o.id) }));
     const review = {
-      id: prev?.id || uid(), monthKey: mk,
-      win, loss, ameliorer, note,
-      summary: { habitsPct, habitsByHabit: byHabit, workMins, workByType, sessionsCount: monthSessions.length },
-      okrs: okrs.length ? okrs : (prev?.okrs || []),
+      id: prev?.id || uid(), level, periodKey: pkey,
+      ...(level === "mensuel" ? { monthKey: pkey, okrs: snap } : {}),
+      rappel: { text: rappelText, fait: rappelFait },
+      objs: snap, win, loss, align, change,
+      ...(prev?.note ? { note: prev.note } : {}),
       createdAt: prev?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    const updated = prev ? all.map(r => r.monthKey === mk ? review : r) : [...all, review];
+    const updated = prev ? all.map(r => r === prev ? review : r) : [...all, review];
     setLS("lp_monthly_reviews", updated);
     return updated;
   };
-  const save = () => {
-    const updated = persist();
-    if (!updated) return;
-    setReviews(updated); setSaved(true); onSaved?.();
-    setTimeout(() => setSaved(false), 2500);
-  };
-  // Auto-sauvegarde comme la weekly : fermeture, onglet caché, fermeture page.
+  // Sauvegarde auto à chaque changement + à la fermeture / onglet caché.
   const persistRef = useRef(persist);
   persistRef.current = persist;
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
+  const firstRun = useRef(true);
+  useEffect(() => {
+    if (firstRun.current) { firstRun.current = false; return; }
+    const t = setTimeout(() => { if (persistRef.current()) onSavedRef.current?.(); }, 400);
+    return () => clearTimeout(t);
+  }, [rappelFait, verdicts, win, loss, align, change]);
   useEffect(() => {
     const flush = () => { persistRef.current?.(); };
     const onHide = () => { if (document.visibilityState === "hidden") flush(); };
@@ -6499,163 +6532,270 @@ function MonthlyReviewModal({ monthKey: mk, onClose, onSaved }) {
     };
   }, []);
 
-  const fmtShort = d => new Date(d + "T12:00:00").toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
-  const section = (title, right, children) => (
-    <section style={{ marginBottom: 24 }}>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 10 }}>
-        <h3 style={{ margin: 0, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: "0.14em", fontWeight: 700 }}>{title}</h3>
-        {right && <span style={{ marginLeft: "auto", fontSize: 11, color: C.faint }}>{right}</span>}
+  // Étape 5 : objectifs de la période suivante, créés depuis la review.
+  const nextKey = shiftKey(level, pkey, 1);
+  const nextGoals = goalsOfPeriod(goals, level, nextKey).filter(o => !o.archived);
+  const parentLevel = LEVEL_PARENT[level];
+  const parentAll = (goals[parentLevel] || []).filter(o => !o.archived);
+  const parentInPeriod = parentLevel === "lt" ? parentAll : parentAll.filter(o => goalKey(o, parentLevel) === keyOfDate(parentLevel, firstDayOf(level, nextKey)));
+  const parentOptions = parentInPeriod.length ? parentInPeriod : parentAll;
+  const [newTitre, setNewTitre] = useState("");
+  const [newParent, setNewParent] = useState("");
+  const canAdd = !(OBJ_MAX[level] && nextGoals.length >= OBJ_MAX[level]);
+  const addNext = () => {
+    if (!newTitre.trim() || !canAdd) return;
+    const per = periodeOf(level, nextKey);
+    const obj = { id: uid(), titre: newTitre.trim(), statut: "Ça arrive", spaces: [], krs: [], periode: per, dateCloture: computeCloture(per), ...(newParent ? { parentId: newParent } : {}) };
+    const cur = getLS("lp_goals", {});
+    const next = { ...cur, [level]: [...(cur[level] || []), obj] };
+    setLS("lp_goals", next);
+    _goalSubs.forEach(fn => fn(next));
+    setGoalsState(next); setNewTitre("");
+  };
+
+  // Ce qu'on vérifie à l'étape 4 : les objectifs en place à chaque niveau au-dessus.
+  const alignItems = [
+    ...ALIGN_LEVELS[level].map(l => {
+      const L = LEVELS.find(x => x.id === l);
+      const list = l === "lt" ? (goals.lt || []).filter(o => !o.archived) : goalsOfPeriod(goals, l, keyOfDate(l, firstDayOf(level, pkey)));
+      return { k: l, label: `${L.icon} ${L.label}`, c: L.c, detail: list.map(o => o.titre) };
+    }),
+    { k: "habits", label: "🔁 Habitudes", c: C.accent, detail: habits.filter(h => !h.archived).map(h => h.name) },
+  ];
+
+  const fmtNum = v => v == null ? "—" : v;
+  const step = (n, title, hint, children) => (
+    <section style={{ marginBottom: 26 }}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginBottom: hint ? 2 : 10 }}>
+        <span style={{ fontFamily: FONT_D, fontSize: 13, fontWeight: 800, color: lv?.c || C.accent, fontVariantNumeric: "tabular-nums" }}>{n}</span>
+        <h3 style={{ margin: 0, fontSize: 14, fontWeight: 800, color: C.text }}>{title}</h3>
       </div>
-      {children}
+      {hint && <div style={{ fontSize: 11.5, color: C.faint, margin: "0 0 10px 22px" }}>{hint}</div>}
+      <div style={{ marginLeft: 22 }}>{children}</div>
     </section>
   );
-  const stat = (label, value, sub) => (
-    <div style={{ padding: "14px 16px", background: C.surface3, borderRadius: 14, border: `1px solid ${C.border}`, minWidth: 0 }}>
-      <div style={{ fontSize: 10.5, color: C.muted, marginBottom: 6 }}>{label}</div>
-      <div style={{ fontFamily: FONT_D, fontSize: 24, fontWeight: 800, color: C.text, lineHeight: 1, fontVariantNumeric: "tabular-nums" }}>{value}</div>
-      {sub && <div style={{ fontSize: 11, color: C.faint, marginTop: 6 }}>{sub}</div>}
-    </div>
+  const choice = (label, active, c, onClick) => (
+    <button onClick={onClick} style={{ minHeight: 34, padding: "0 14px", borderRadius: 999, fontSize: 12, fontWeight: active ? 700 : 500, fontFamily: "inherit", cursor: "pointer", border: `1px solid ${active ? c : C.border}`, background: active ? `${c}22` : "transparent", color: active ? c : C.muted }}>{label}</button>
+  );
+  const inputStyle = { width: "100%", boxSizing: "border-box", background: C.surface3, border: `1px solid ${C.border}`, borderRadius: 12, padding: "10px 12px", color: C.text, fontFamily: "inherit", fontSize: 14, lineHeight: 1.5, resize: "vertical", outline: "none" };
+  const area = (value, setter, ph, rows = 2, extra = {}) => (
+    <textarea value={value} onChange={e => setter(e.target.value)} placeholder={ph} rows={rows} style={{ ...inputStyle, ...extra }} />
   );
   const habitRow = h => (
-    <div key={h.id} style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 28 }}>
-      <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: C.text, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{h.name}</span>
-      <span style={{ width: 70, height: 4, borderRadius: 2, background: C.surface3, overflow: "hidden", flexShrink: 0 }}>
-        <span style={{ display: "block", height: "100%", width: `${h.pct}%`, background: C.accent }} />
-      </span>
+    <div key={h.id} style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 24 }}>
+      <span style={{ flex: 1, minWidth: 0, fontSize: 12, color: C.text, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{h.name}</span>
       <span style={{ width: 38, textAlign: "right", fontSize: 12, fontWeight: 700, color: C.text, fontVariantNumeric: "tabular-nums" }}>{h.pct}%</span>
     </div>
   );
-  const field = (label, value, setter, ph) => (
-    <label style={{ display: "block", marginBottom: 12 }}>
-      <span style={{ display: "block", fontSize: 11, fontWeight: 700, color: C.muted, textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 6 }}>{label}</span>
-      <textarea value={value} onChange={e => setter(e.target.value)} placeholder={ph} rows={3}
-        style={{ width: "100%", boxSizing: "border-box", background: C.surface3, border: `1px solid ${C.border}`, borderRadius: 12, padding: "10px 12px", color: C.text, fontFamily: "inherit", fontSize: 14, lineHeight: 1.55, resize: "vertical", outline: "none" }} />
-    </label>
-  );
   const top3 = byHabit.slice(0, 3);
-  // Jamais la même habitude dans les deux colonnes (moins de 6 habitudes).
   const bottom3 = byHabit.slice(top3.length).slice(-3).reverse();
+  const validated = objs.filter(o => verdictOf(o.id).valide === true).length;
 
   return createPortal(
     <div style={{ position: "fixed", inset: 0, zIndex: 500, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
       <div onClick={onClose} style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.82)", backdropFilter: "blur(6px)" }} />
-      <div role="dialog" aria-modal="true" aria-label={`Review de ${monthLabel(mk)}`} className="theme-light pop-in"
+      <div role="dialog" aria-modal="true" aria-label={`Review ${REVIEW_NAME[level]} ${periodLabel(level, pkey)}`} className="theme-light pop-in"
         style={{ position: "relative", width: "min(760px, 100%)", maxHeight: "calc(92dvh * var(--zk))", display: "flex", flexDirection: "column", background: C.surface, borderRadius: 22, border: `1px solid ${C.borderMid}`, boxShadow: "0 24px 80px rgba(0,0,0,0.8)", fontFamily: "var(--font-body)", color: C.text }}>
         <header style={{ padding: "18px 20px 12px", display: "flex", alignItems: "flex-start", gap: 12, flexShrink: 0 }}>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 10, color: C.accent, textTransform: "uppercase", letterSpacing: "0.18em", fontWeight: 700, marginBottom: 4 }}>Review mensuelle</div>
-            <div style={{ fontFamily: FONT_D, fontSize: 22, fontWeight: 800, letterSpacing: "-0.02em", lineHeight: 1.1 }}>{monthLabel(mk)}</div>
+            <div style={{ fontSize: 10, color: lv?.c || C.accent, textTransform: "uppercase", letterSpacing: "0.18em", fontWeight: 700, marginBottom: 4 }}>Review {REVIEW_NAME[level]}</div>
+            <div style={{ fontFamily: FONT_D, fontSize: 22, fontWeight: 800, letterSpacing: "-0.02em", lineHeight: 1.1 }}>{periodLabel(level, pkey)}</div>
           </div>
           <button onClick={onClose} aria-label="Fermer" style={{ width: 44, height: 44, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", background: "none", border: "none", color: C.muted, cursor: "pointer", borderRadius: 12 }}><IcoClose /></button>
         </header>
 
         <div style={{ overflowY: "auto", padding: "8px 20px 20px", flex: 1, minHeight: 0 }}>
-          {section("Le mois en chiffres", null, (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
-              {stat("Habitudes", habitsPct == null ? "—" : `${habitsPct}%`, habits.length ? `${habits.length} habitude${habits.length > 1 ? "s" : ""} · ${days.length} j` : "Aucune habitude")}
-              {stat("Temps de travail", workMins > 0 ? fmtHM(workMins) : "—", `${monthSessions.length} session${monthSessions.length > 1 ? "s" : ""}`)}
-              {stat("OKR atteints", okrsShown.length ? `${okrsReached}/${okrsShown.length}` : "—", okrsShown.length ? "objectifs du mois" : "Aucun OKR ce mois")}
-            </div>
-          ))}
-
-          {section("Habitudes", null, byHabit.length === 0
-            ? <div style={{ fontSize: 12.5, color: C.faint }}>Aucune habitude suivie ce mois.</div>
-            : (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "6px 24px" }}>
-                <div>
-                  <div style={{ fontSize: 11, color: C.green, fontWeight: 600, marginBottom: 4 }}>Les plus tenues</div>
-                  {top3.map(habitRow)}
-                </div>
-                {bottom3.length > 0 && (
-                  <div>
-                    <div style={{ fontSize: 11, color: C.red, fontWeight: 600, marginBottom: 4 }}>Les moins tenues</div>
-                    {bottom3.map(habitRow)}
-                  </div>
-                )}
-              </div>
-            ))}
-
-          {section("Travail", workMins > 0 ? fmtMin(workMins) : null, workMins === 0
-            ? <div style={{ fontSize: 12.5, color: C.faint }}>Aucune session enregistrée ce mois.</div>
-            : (
+          {step(1, "Le rappel", "Ce que tu avais décidé de changer à la dernière review.", rappelText
+            ? (
               <div>
-                <div style={{ display: "flex", height: 8, borderRadius: 4, overflow: "hidden", background: C.surface3, marginBottom: 10 }}>
-                  {MR_TYPES.filter(t => workByType[t] > 0).map(t => (
-                    <span key={t} title={`${t} · ${fmtMin(workByType[t])}`} style={{ width: `${workByType[t] / workMins * 100}%`, background: WP_TYPE_C[t] }} />
-                  ))}
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 8 }}>
-                  {MR_TYPES.map(t => (
-                    <div key={t} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
-                      <span style={{ width: 8, height: 8, borderRadius: 2, background: WP_TYPE_C[t], flexShrink: 0 }} />
-                      <span style={{ color: C.muted }}>{t}</span>
-                      <span style={{ marginLeft: "auto", color: C.text, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{fmtMin(workByType[t])}</span>
-                    </div>
-                  ))}
+                <div style={{ fontSize: 14, lineHeight: 1.5, padding: "10px 14px", borderLeft: `3px solid ${lv?.c || C.accent}`, background: C.surface3, borderRadius: 10, marginBottom: 10 }}>« {rappelText} »</div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <span style={{ fontSize: 12, color: C.muted }}>Tu l'as fait ?</span>
+                  {choice("Oui", rappelFait === "oui", C.green, () => setRappelFait(rappelFait === "oui" ? "" : "oui"))}
+                  {choice("Non", rappelFait === "non", C.red, () => setRappelFait(rappelFait === "non" ? "" : "non"))}
                 </div>
               </div>
-            ))}
+            )
+            : <div style={{ fontSize: 12.5, color: C.faint }}>Rien à vérifier : pas de « ce que je change » à la review précédente.</div>)}
 
-          {section("OKR du mois", null, okrsShown.length === 0
-            ? <div style={{ fontSize: 12.5, color: C.faint }}>Aucun OKR mensuel sur ce mois.</div>
-            : okrsShown.map(o => {
-                const st = OBJ_STATUSES.find(s => s.k === o.statut);
+          {step(2, "Le bilan des objectifs", objs.length ? `${validated}/${objs.length} validé${validated > 1 ? "s" : ""}. Pas validé = une ligne pour dire pourquoi.` : null, objs.length === 0
+            ? <div style={{ fontSize: 12.5, color: C.faint }}>Aucun objectif {lv?.label.toLowerCase()} sur cette période.</div>
+            : objs.map(o => {
+                const v = verdictOf(o.id);
                 return (
                   <div key={o.id} style={{ padding: "12px 14px", background: C.surface3, border: `1px solid ${C.border}`, borderRadius: 14, marginBottom: 8 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: o.krs.length ? 8 : 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
                       <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 700 }}>{o.titre}</span>
-                      {o.statut && <span style={{ flexShrink: 0, fontSize: 10.5, fontWeight: 700, color: st?.c || C.muted, border: `1px solid ${(st?.c || C.muted)}55`, borderRadius: 999, padding: "2px 8px" }}>{o.statut}</span>}
                       <span style={{ flexShrink: 0, fontFamily: FONT_D, fontSize: 15, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{o.progress == null ? "—" : `${o.progress}%`}</span>
                     </div>
-                    {o.krs.map((k, i) => (
-                      <div key={i} style={{ display: "flex", gap: 10, fontSize: 12, color: C.muted, minHeight: 22, alignItems: "center" }}>
+                    {(o.krs || []).map((k, i) => (
+                      <div key={i} style={{ display: "flex", gap: 10, fontSize: 12, color: C.muted, minHeight: 20, alignItems: "center" }}>
                         <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{k.nom || "KR"}</span>
-                        <span style={{ flexShrink: 0, color: C.text, fontVariantNumeric: "tabular-nums" }}>{k.actuelle ?? "—"} / {k.cible ?? "—"}</span>
+                        <span style={{ flexShrink: 0, color: C.text, fontVariantNumeric: "tabular-nums" }}>{fmtNum(k.actuelle)} / {fmtNum(k.cible)}</span>
                       </div>
                     ))}
+                    <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                      {choice("✓ Validé", v.valide === true, C.green, () => setVerdict(o.id, { valide: v.valide === true ? null : true }))}
+                      {choice("✕ Pas validé", v.valide === false, C.red, () => setVerdict(o.id, { valide: v.valide === false ? null : false }))}
+                    </div>
+                    {v.valide === false && (
+                      <input value={v.pourquoi} onChange={e => setVerdict(o.id, { pourquoi: e.target.value })} placeholder="Pourquoi ?"
+                        style={{ ...inputStyle, marginTop: 8, borderColor: v.pourquoi.trim() ? C.border : `${C.red}88` }} />
+                    )}
                   </div>
                 );
               }))}
 
-          {section("Weekly reviews", `${weeksDone}/${mondays.length} faites`, (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {mondays.map(w => {
-                const done = weeklyReviews.some(r => r.weekStart === w);
-                return (
-                  <button key={w} onClick={() => setWeekOpen(w)} title={done ? "Ouvrir la weekly" : "Pas de weekly — la faire"}
-                    style={{ minHeight: 44, padding: "0 14px", borderRadius: 999, border: `1px solid ${done ? "rgba(52,211,153,0.35)" : C.border}`, background: done ? C.greenBg : C.surface3, color: done ? C.green : C.text, fontSize: 12, fontWeight: 600, fontFamily: "inherit", cursor: "pointer" }}>
-                    {done ? "✓ " : ""}Sem. {fmtShort(w)}
-                  </button>
-                );
-              })}
+          {step(3, "Ce qui a marché, ce qui coince", null, (
+            <div>
+              {live && byHabit.length > 0 && (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "4px 24px", padding: "10px 14px", background: C.surface3, borderRadius: 12, marginBottom: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 11, color: C.green, fontWeight: 600, marginBottom: 2 }}>Habitudes les plus tenues {habitsPct != null ? `· ${habitsPct}% en tout` : ""}</div>
+                    {top3.map(habitRow)}
+                  </div>
+                  {bottom3.length > 0 && (
+                    <div>
+                      <div style={{ fontSize: 11, color: C.red, fontWeight: 600, marginBottom: 2 }}>Les moins tenues</div>
+                      {bottom3.map(habitRow)}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
+                <label><span style={{ display: "block", fontSize: 11, fontWeight: 700, color: C.green, marginBottom: 6 }}>Ce qui a marché</span>{area(win, setWin, "Ce qui a fait avancer…", 3)}</label>
+                <label><span style={{ display: "block", fontSize: 11, fontWeight: 700, color: C.red, marginBottom: 6 }}>Ce qui coince</span>{area(loss, setLoss, "Ce qui a freiné, et pourquoi…", 3)}</label>
+              </div>
             </div>
           ))}
 
-          {section("Rétrospective", null, (
+          {step(4, "L'alignement", "Toujours le bon cap ? « À revoir » = une ligne sur ce qui change.", alignItems.map(it => {
+            const a = align[it.k] || {};
+            return (
+              <div key={it.k} style={{ padding: "10px 0", borderBottom: `1px solid ${C.border}` }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ flex: 1, minWidth: 140, fontSize: 13, fontWeight: 700, color: it.c }}>{it.label}</span>
+                  {choice("Aligné", a.ok === true, C.green, () => setAl(it.k, { ok: a.ok === true ? undefined : true }))}
+                  {choice("À revoir", a.ok === false, C.amber, () => setAl(it.k, { ok: a.ok === false ? undefined : false }))}
+                </div>
+                {it.detail.length > 0 && <div style={{ fontSize: 11.5, color: C.faint, marginTop: 4, lineHeight: 1.4 }}>{it.detail.join(" · ")}</div>}
+                {a.ok === false && (
+                  <input value={a.note || ""} onChange={e => setAl(it.k, { note: e.target.value })} placeholder="Ce qui doit changer…" style={{ ...inputStyle, marginTop: 8 }} />
+                )}
+              </div>
+            );
+          }))}
+
+          {step(5, "Le cap suivant", null, (
             <div>
-              {field("Win", win, setWin, "Ce qui a marché ce mois-ci…")}
-              {field("Loss", loss, setLoss, "Ce qui n'a pas marché…")}
-              {field("À améliorer", ameliorer, setAmeliorer, "Ce que tu changes le mois prochain…")}
-              {field("Note libre", note, setNote, "Autre chose à garder en tête…")}
+              <label>
+                <span style={{ display: "block", fontSize: 11, fontWeight: 700, color: C.muted, marginBottom: 6 }}>Ce que je change</span>
+                {area(change, setChange, "Une phrase. Elle reviendra au début de la prochaine review.", 2)}
+              </label>
+              <div style={{ fontSize: 11, fontWeight: 700, color: C.muted, margin: "16px 0 6px" }}>Objectifs {periodLabel(level, nextKey)}</div>
+              {nextGoals.length === 0 && <div style={{ fontSize: 12.5, color: C.faint, marginBottom: 8 }}>Aucun pour l'instant.</div>}
+              {nextGoals.map(o => {
+                const par = (goals[parentLevel] || []).find(p => p.id === o.parentId);
+                return (
+                  <div key={o.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", background: C.surface3, borderRadius: 10, marginBottom: 5, fontSize: 13 }}>
+                    <span style={{ color: lv?.c }}>{lv?.icon}</span>
+                    <span style={{ flex: 1, minWidth: 0, fontWeight: 600 }}>{o.titre}</span>
+                    {par && <span style={{ fontSize: 11, color: C.faint, maxWidth: "45%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>↑ {par.titre}</span>}
+                  </div>
+                );
+              })}
+              {canAdd
+                ? (
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                    <input value={newTitre} onChange={e => setNewTitre(e.target.value)} onKeyDown={e => e.key === "Enter" && addNext()} placeholder={`+ Objectif ${periodLabel(level, nextKey)}`} style={{ ...inputStyle, flex: "2 1 220px", width: "auto" }} />
+                    {parentOptions.length > 0 && (
+                      <select value={newParent} onChange={e => setNewParent(e.target.value)} style={{ ...inputStyle, flex: "1 1 160px", width: "auto" }}>
+                        <option value="">Rattaché à…</option>
+                        {parentOptions.map(p => <option key={p.id} value={p.id}>{p.titre}</option>)}
+                      </select>
+                    )}
+                    <button onClick={addNext} disabled={!newTitre.trim()} style={{ minHeight: 42, padding: "0 16px", borderRadius: 12, border: "none", background: newTitre.trim() ? CF_GRAD : C.surface3, color: newTitre.trim() ? "#fff" : C.faint, fontWeight: 700, fontFamily: "inherit", cursor: newTitre.trim() ? "pointer" : "default" }}>Ajouter</button>
+                  </div>
+                )
+                : <div style={{ fontSize: 11.5, color: C.amber }}>Maximum atteint ({OBJ_MAX[level]}) pour cette période.</div>}
+              <div style={{ fontSize: 11, color: C.faint, marginTop: 6 }}>Les résultats clés s'ajoutent ensuite dans l'onglet {lv?.label}.</div>
             </div>
           ))}
         </div>
 
         <footer style={{ padding: "12px 20px calc(14px + env(safe-area-inset-bottom))", borderTop: `1px solid ${C.border}`, display: "flex", alignItems: "center", gap: 12, flexShrink: 0 }}>
-          <span style={{ flex: 1, fontSize: 11.5, color: saved ? C.green : C.faint }}>{saved ? "Enregistrée" : "Enregistrée automatiquement à la fermeture"}</span>
-          <button onClick={save} disabled={!isDirty}
-            style={{ minHeight: 44, padding: "0 22px", borderRadius: 12, border: "none", background: isDirty ? CF_GRAD : C.surface3, color: isDirty ? "#fff" : C.faint, fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: isDirty ? "pointer" : "default" }}>
-            Enregistrer
-          </button>
+          <span style={{ flex: 1, fontSize: 11.5, color: C.faint }}>Enregistrée automatiquement</span>
+          <button onClick={onClose} style={{ minHeight: 44, padding: "0 22px", borderRadius: 12, border: "none", background: CF_GRAD, color: "#fff", fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: "pointer" }}>Terminer</button>
         </footer>
       </div>
-      {weekOpen && (
-        <div style={{ position: "relative", zIndex: 1 }}>
-          <WeeklyReviewModal wkStart={weekOpen} onClose={() => setWeekOpen(null)} onSaved={() => setWeeklyReviews(getLS("lp_weekly_reviews", []))} />
-        </div>
-      )}
     </div>,
     document.body
+  );
+}
+
+// ── Page Review : frise de toutes les reviews (année → trimestres → mois).
+function ReviewTimeline({ goals, version, onOpen }) {
+  const today = todayStr();
+  const all = getLS("lp_monthly_reviews", []);
+  void version;
+  const curY = Number(today.slice(0, 4));
+  const years = new Set([curY]);
+  all.forEach(r => { const k = r.periodKey || r.monthKey; if (k) years.add(Number(k.slice(0, 4))); });
+  REVIEW_LEVELS.forEach(l => (goals[l] || []).forEach(o => { const k = goalKey(o, l); if (k) years.add(Number(k.slice(0, 4))); }));
+  const yearList = [...years].filter(y => y <= curY).sort((a, b) => b - a);
+
+  const card = (level, key, small) => {
+    if (firstDayOf(level, key) > today) return null;
+    const r = findReview(all, level, key);
+    const lv = LEVELS.find(l => l.id === level);
+    const ended = lastDayOf(level, key) < today;
+    const objs = r?.objs || [];
+    const ok = objs.filter(o => o.valide === true).length;
+    const phrase = r?.change ?? r?.ameliorer ?? "";
+    return (
+      <button key={level + key} onClick={() => onOpen(level, key)} style={{
+        display: "block", width: "100%", textAlign: "left", fontFamily: "inherit", cursor: "pointer",
+        padding: small ? "8px 11px" : "12px 14px", borderRadius: small ? 11 : 14, marginBottom: 6,
+        border: `1px ${r ? "solid" : "dashed"} ${r ? lv.c + "66" : C.borderMid}`,
+        background: r ? `linear-gradient(110deg, ${lv.c}18, ${C.surface2} 70%)` : "transparent",
+      }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ flex: 1, minWidth: 0, fontSize: small ? 12.5 : 14, fontWeight: 700, color: r ? C.text : C.muted }}>{periodLabel(level, key)}</span>
+          {r
+            ? (objs.length > 0 && <span style={{ fontSize: 11.5, fontWeight: 800, color: lv.c, fontVariantNumeric: "tabular-nums" }}>{ok}/{objs.length} ✓</span>)
+            : <span style={{ fontSize: 10.5, fontWeight: 700, color: ended ? C.amber : C.faint }}>{ended ? "À faire" : "En cours"}</span>}
+        </div>
+        {phrase && <div style={{ fontSize: 11.5, color: C.muted, marginTop: 4, lineHeight: 1.35, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>→ {phrase}</div>}
+      </button>
+    );
+  };
+
+  return (
+    <div style={{ width: "100%" }}>
+      <div style={{ marginBottom: 16 }}>
+        <div style={{ fontFamily: "var(--font-display)", fontSize: 20, fontWeight: 800, color: C.text, letterSpacing: "-0.01em" }}>🧭 Reviews</div>
+        <div style={{ fontSize: 12, color: C.muted, marginTop: 3 }}>Chaque fin de mois, de trimestre et d'année. La phrase sous chaque carte = ce que tu as décidé de changer.</div>
+      </div>
+      {yearList.map(y => (
+        <div key={y} style={{ marginBottom: 28 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 10 }}>
+            <span style={{ fontFamily: "var(--font-display)", fontSize: 26, fontWeight: 800, color: C.text }}>{y}</span>
+            <span style={{ flex: 1, height: 1, background: C.border }} />
+          </div>
+          {card("annuel", `${y}`)}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 12, marginTop: 8 }}>
+            {[4, 3, 2, 1].filter(q => firstDayOf("trimestriel", `${y}-Q${q}`) <= today).map(q => (
+              <div key={q}>
+                {card("trimestriel", `${y}-Q${q}`)}
+                <div style={{ paddingLeft: 10, borderLeft: `1.5px solid ${C.border}` }}>
+                  {[2, 1, 0].map(i => card("mensuel", `${y}-${pad(q * 3 - 2 + i)}`, true))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -7544,7 +7684,7 @@ function LogsModule({ onBack, email, userId, onNavModule, onSignOut, onOpenWeekl
   const krAvg = activeKRObjs.length ? Math.round(activeKRObjs.reduce((s, o) => s + krsProgress(o.krs), 0) / activeKRObjs.length) : null;
   const wrDoneThisWeek = weeklyReviews.some(r => r.weekStart === todayWk);
   // Review mensuelle : mois courant, 6 mois passés, banque par trimestre.
-  const [monthlyReviews, setMonthlyReviews] = useState(() => getLS("lp_monthly_reviews", []));
+  const [monthlyReviews, setMonthlyReviews] = useState(() => getLS("lp_monthly_reviews", []).filter(r => r.monthKey));
   const [mrOpen, setMrOpen] = useState(null); // 'YYYY-MM'
   const [histKind, setHistKind] = useState("hebdo");
   const [openMRQ, setOpenMRQ] = useState(()=>new Set());
@@ -7676,7 +7816,7 @@ function LogsModule({ onBack, email, userId, onNavModule, onSignOut, onOpenWeekl
             })}
           </div>
         </div>
-        {mrOpen&&<MonthlyReviewModal monthKey={mrOpen} onClose={()=>setMrOpen(null)} onSaved={()=>setMonthlyReviews(getLS("lp_monthly_reviews",[]))} />}
+        {mrOpen&&<MonthlyReviewModal monthKey={mrOpen} onClose={()=>setMrOpen(null)} onSaved={()=>setMonthlyReviews(getLS("lp_monthly_reviews",[]).filter(r=>r.monthKey))} />}
 
         {/* Historique des reviews */}
         <div style={{marginTop:20}}>
