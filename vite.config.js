@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+import { VitePWA } from 'vite-plugin-pwa'
 
 // Sert les fonctions de api/ pendant `npm run dev`, pour ne pas avoir besoin de
 // `vercel dev`. En production, Vercel les sert lui-même — ce plugin n'existe pas.
@@ -32,5 +33,45 @@ function apiDevServer(env) {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  return { plugins: [react(), apiDevServer(env)] }
+  return {
+    plugins: [
+      react(),
+      apiDevServer(env),
+      // App installable depuis Chrome (manifest + service worker).
+      // Le SW précache l'app seulement : Supabase, Google et /api passent toujours par le réseau.
+      VitePWA({
+        registerType: 'autoUpdate',
+        manifest: {
+          id: '/',
+          name: 'POLARIS',
+          short_name: 'Polaris',
+          description: 'Pilotage de vie',
+          lang: 'fr',
+          start_url: '/',
+          scope: '/',
+          display: 'standalone',
+          background_color: '#0d0d1a',
+          theme_color: '#0d0d1a',
+          icons: [
+            { src: '/pwa-192.png', sizes: '192x192', type: 'image/png' },
+            { src: '/pwa-512.png', sizes: '512x512', type: 'image/png' },
+          ],
+        },
+        workbox: {
+          globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2,webmanifest}'],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          navigateFallback: 'index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/confidentialite\.html/],
+          cleanupOutdatedCaches: true,
+          runtimeCaching: [
+            {
+              urlPattern: ({ url }) => url.origin !== self.location.origin || url.pathname.startsWith('/api/'),
+              handler: 'NetworkOnly',
+            },
+          ],
+        },
+        devOptions: { enabled: false },
+      }),
+    ],
+  }
 })
