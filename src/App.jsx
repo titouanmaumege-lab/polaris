@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import FinancesModule from "./components/finances/FinancesModule";
+import YearReview from "./components/review/YearReview";
 import { LegalFooter } from "./components/legal/LegalPages";
 import { hasHealthConsent, onConsentChange, setHealthConsent } from "./state/consent";
 import { exportAllData, deleteAccount } from "./state/account";
@@ -6451,7 +6452,14 @@ function MonthlyReviewModal({ monthKey, onClose, onSaved }) {
   return <PeriodReviewModal level="mensuel" pkey={monthKey} onClose={onClose} onSaved={onSaved} />;
 }
 
-function PeriodReviewModal({ level, pkey, onClose, onSaved }) {
+// L'année a sa page plein écran ; le mois et le trimestre gardent la fenêtre.
+function PeriodReviewModal(props) {
+  return props.level === "annuel"
+    ? <YearReview year={props.pkey} onClose={props.onClose} onSaved={props.onSaved} onGoals={g => _goalSubs.forEach(fn => fn(g))} />
+    : <PeriodReviewWindow {...props} />;
+}
+
+function PeriodReviewWindow({ level, pkey, onClose, onSaved }) {
   const C = CF, FONT_D = CF_FONT;
   const today = todayStr();
   const lv = LEVELS.find(l => l.id === level);
@@ -6478,12 +6486,6 @@ function PeriodReviewModal({ level, pkey, onClose, onSaved }) {
   const [align, setAlign]   = useState(existing?.align || {});
   const setAl = (k, p) => setAlign(a => ({ ...a, [k]: { ...(a[k] || {}), ...p } }));
   const [change, setChange] = useState(existing?.change ?? existing?.ameliorer ?? "");
-  // Review annuelle seulement : le vrac, les périodes de l'année et le tri pour la suivante.
-  const isYear = level === "annuel";
-  const [vrac, setVrac] = useState(existing?.vrac || "");
-  const [chapitres, setChapitres] = useState(existing?.chapitres || []);
-  const setChap = (id, p) => setChapitres(cs => cs.map(c => c.id === id ? { ...c, ...p } : c));
-  const [tri, setTri] = useState(existing?.tri || {});
 
   // Instant T : pendant la période et jusqu'à 10 jours après sa fin.
   const endPlus = new Date(lastDayOf(level, pkey) + "T12:00:00"); endPlus.setDate(endPlus.getDate() + 10);
@@ -6496,8 +6498,7 @@ function PeriodReviewModal({ level, pkey, onClose, onSaved }) {
   const persist = () => {
     const anyVerdict = Object.values(verdicts).some(v => v.valide !== null || v.pourquoi);
     const anyAlign = Object.values(align).some(a => a && (a.ok !== undefined || a.note));
-    const anyYear = isYear && (vrac || chapitres.length > 0 || Object.values(tri).some(Boolean));
-    if (!existing && !rappelFait && !win && !loss && !change && !anyVerdict && !anyAlign && !anyYear) return null;
+    if (!existing && !rappelFait && !win && !loss && !change && !anyVerdict && !anyAlign) return null;
     const all = getLS("lp_monthly_reviews", []);
     const prev = findReview(all, level, pkey);
     const snap = objs.map(o => ({ ...o, ...verdictOf(o.id) }));
@@ -6506,7 +6507,6 @@ function PeriodReviewModal({ level, pkey, onClose, onSaved }) {
       ...(level === "mensuel" ? { monthKey: pkey, okrs: snap } : {}),
       rappel: { text: rappelText, fait: rappelFait },
       objs: snap, win, loss, align, change,
-      ...(isYear ? { vrac, chapitres, tri } : {}),
       ...(prev?.note ? { note: prev.note } : {}),
       createdAt: prev?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -6525,7 +6525,7 @@ function PeriodReviewModal({ level, pkey, onClose, onSaved }) {
     if (firstRun.current) { firstRun.current = false; return; }
     const t = setTimeout(() => { if (persistRef.current()) onSavedRef.current?.(); }, 400);
     return () => clearTimeout(t);
-  }, [rappelFait, verdicts, win, loss, align, change, vrac, chapitres, tri]);
+  }, [rappelFait, verdicts, win, loss, align, change]);
   useEffect(() => {
     const flush = () => { persistRef.current?.(); };
     const onHide = () => { if (document.visibilityState === "hidden") flush(); };
@@ -6626,27 +6626,7 @@ function PeriodReviewModal({ level, pkey, onClose, onSaved }) {
             )
             : <div style={{ fontSize: 12.5, color: C.faint }}>Rien à vérifier : pas de « ce que je change » à la review précédente.</div>)}
 
-          {isYear && step(2, "Mon année", "Écris tout comme ça vient, puis découpe l'année en périodes.", (
-            <div>
-              {area(vrac, setVrac, "Tout ce que j'ai vécu, en vrac…", 6)}
-              {chapitres.map(ch => (
-                <div key={ch.id} style={{ padding: "12px 14px", background: C.surface3, border: `1px solid ${C.border}`, borderRadius: 14, marginTop: 10 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-                    <input value={ch.titre} onChange={e => setChap(ch.id, { titre: e.target.value })} placeholder="Nom de la période" aria-label="Nom de la période" style={{ ...inputStyle, flex: 1, width: "auto", fontWeight: 700 }} />
-                    <button onClick={() => { if ((!ch.win && !ch.loss && !ch.lecon) || window.confirm("Supprimer cette période ?")) setChapitres(cs => cs.filter(c => c.id !== ch.id)); }} aria-label="Supprimer la période" style={{ width: 44, height: 44, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", background: "none", border: "none", color: C.muted, cursor: "pointer", borderRadius: 12 }}><IcoClose /></button>
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 10 }}>
-                    {[["win", "Victoires", C.green], ["loss", "Galères", C.red], ["lecon", "Ce que j'en retiens", lv?.c || C.accent]].map(([k, label, c]) => (
-                      <label key={k}><span style={{ display: "block", fontSize: 11, fontWeight: 700, color: c, marginBottom: 6 }}>{label}</span>{area(ch[k] || "", v => setChap(ch.id, { [k]: v }), "", 7)}</label>
-                    ))}
-                  </div>
-                </div>
-              ))}
-              <button onClick={() => setChapitres(cs => [...cs, { id: uid(), titre: "", win: "", loss: "", lecon: "" }])} style={{ marginTop: 10, minHeight: 44, padding: "0 16px", borderRadius: 12, border: `1px dashed ${C.borderMid}`, background: "transparent", color: C.muted, fontSize: 13, fontWeight: 600, fontFamily: "inherit", cursor: "pointer" }}>+ Une période</button>
-            </div>
-          ))}
-
-          {step(isYear ? 3 : 2, "Le bilan des objectifs", objs.length ? `${validated}/${objs.length} validé${validated > 1 ? "s" : ""}. Pas validé = une ligne pour dire pourquoi.` : null, objs.length === 0
+          {step(2, "Le bilan des objectifs", objs.length ? `${validated}/${objs.length} validé${validated > 1 ? "s" : ""}. Pas validé = une ligne pour dire pourquoi.` : null, objs.length === 0
             ? <div style={{ fontSize: 12.5, color: C.faint }}>Aucun objectif {lv?.label.toLowerCase()} sur cette période.</div>
             : objs.map(o => {
                 const v = verdictOf(o.id);
@@ -6674,7 +6654,7 @@ function PeriodReviewModal({ level, pkey, onClose, onSaved }) {
                 );
               }))}
 
-          {step(isYear ? 4 : 3, "Ce qui a marché, ce qui coince", null, (
+          {step(3, "Ce qui a marché, ce qui coince", null, (
             <div>
               {live && byHabit.length > 0 && (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "4px 24px", padding: "10px 14px", background: C.surface3, borderRadius: 12, marginBottom: 12 }}>
@@ -6697,15 +6677,7 @@ function PeriodReviewModal({ level, pkey, onClose, onSaved }) {
             </div>
           ))}
 
-          {isYear && step(5, `Le tri pour ${periodLabel(level, shiftKey(level, pkey, 1))}`, "3 lignes maximum par case.", (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 10 }}>
-              {[["supprimer", "Je supprime", C.red], ["ajuster", "J'ajuste", C.amber], ["creer", "Je crée", C.green]].map(([k, label, c]) => (
-                <label key={k}><span style={{ display: "block", fontSize: 11, fontWeight: 700, color: c, marginBottom: 6 }}>{label}</span>{area(tri[k] || "", v => setTri(t => ({ ...t, [k]: v })), "", 7)}</label>
-              ))}
-            </div>
-          ))}
-
-          {step(isYear ? 6 : 4, "L'alignement", "Toujours le bon cap ? « À revoir » = une ligne sur ce qui change.", alignItems.map(it => {
+          {step(4, "L'alignement", "Toujours le bon cap ? « À revoir » = une ligne sur ce qui change.", alignItems.map(it => {
             const a = align[it.k] || {};
             return (
               <div key={it.k} style={{ padding: "10px 0", borderBottom: `1px solid ${C.border}` }}>
@@ -6722,7 +6694,7 @@ function PeriodReviewModal({ level, pkey, onClose, onSaved }) {
             );
           }))}
 
-          {step(isYear ? 7 : 5, "Le cap suivant", null, (
+          {step(5, "Le cap suivant", null, (
             <div>
               <label>
                 <span style={{ display: "block", fontSize: 11, fontWeight: 700, color: C.muted, marginBottom: 6 }}>Ce que je change</span>
