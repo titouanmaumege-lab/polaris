@@ -22,10 +22,15 @@ const PAGE = "annuel-page";
 const lireReview = (all, year) => ({ ...(findReview(all, "annuel", year) || {}), ...(findReview(all, PAGE, year) || {}) });
 
 const progressOf = o => (o.archived && o.clotureProgress != null) ? o.clotureProgress : krsProgress(o.krs || []);
+// Un objectif est validé à partir de 70 % de moyenne sur ses résultats chiffrés.
+const SEUIL = 70;
+const moyenne = o => o.krs?.length ? Math.round(o.krs.reduce((t, k) => t + krPct(k), 0) / o.krs.length) : null;
 // Marqué « Atteint » alors que ses chiffres ne le montrent pas.
-const aVerifier = o => isObjAchieved(o.statut) && o.progress != null && o.progress < 100;
+const aVerifier = o => isObjAchieved(o.statut) && moyenne(o) != null && moyenne(o) < SEUIL;
+// Le choix fait à la main passe avant ; sinon ce sont les chiffres. null = à trancher.
+const verdictDe = o => o.valide ?? (moyenne(o) == null || aVerifier(o) ? null : moyenne(o) >= SEUIL);
 const verdictAuto = o => {
-  if (isObjAchieved(o.statut)) return aVerifier(o) ? null : true;
+  if (isObjAchieved(o.statut)) return o.krs.length ? null : true;
   return o.statut === "Échoué" || o.statut === "Abandonné" ? false : null;
 };
 
@@ -149,7 +154,7 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
       rappel: rest.rappel, win: rest.win, loss: rest.loss, align: rest.align, change: rest.change,
     };
     const page = { ...rest, ...base, bilan: objectifs.filter(o => o.level !== "annuel"), id: prevPage?.id || uid(), level: PAGE };
-    const court = { ...(prev || {}), ...base, id: prev?.id || uid(), level: "annuel" };
+    const court = { ...(prev || {}), ...base, objs: base.objs.map(o => ({ ...o, valide: verdictDe(o) })), id: prev?.id || uid(), level: "annuel" };
     setLS("lp_monthly_reviews", [...all.filter(r => r !== prev && r !== prevPage), court, page]);
     dirty.current = false;
   });
@@ -208,9 +213,14 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
     patchGoal(o.level, o.id, () => n);
     set(x => ({ objectifs: x.objectifs.map(y => y.id === o.id ? { ...y, ...copie(n), ...verdict } : y) }));
   };
+  // Changer un chiffre remet le verdict d'accord avec les chiffres, ici et dans Goals.
+  const chiffrer = (o, fn) => majObj(o, x => {
+    const krs = fn(x.krs || []), avant = moyenne(x) >= SEUIL, apres = moyenne({ krs }) >= SEUIL;
+    return { krs, ...(apres ? { statut: "Atteint" } : avant && isObjAchieved(x.statut) ? { statut: "En cours" } : {}) };
+  }, { valide: null });
   const trancher = (o, v) => {
     const valide = o.valide === v ? null : v;
-    majObj(o, () => ({ statut: valide === true ? "Atteint" : valide === false ? "Échoué" : "En cours" }), { valide });
+    majObj(o, () => ({ statut: valide ?? moyenne(o) >= SEUIL ? "Atteint" : valide === false ? "Échoué" : "En cours" }), { valide });
   };
   const ajouterObj = (key, titre, pil) => {
     const id = uid(), level = key.includes("Q") ? "trimestriel" : "mensuel", parentId = parentDe(pil, level, key);
@@ -231,7 +241,7 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
   // Année coupée en deux : seule la 2e partie est affichée (la 1re reste enregistrée).
   const objs = d.objectifs.filter(o => o.partie !== 1);
   const range = rangerParPilier(objs);
-  const reste = objs.filter(o => o.valide == null);
+  const reste = objs.filter(o => verdictDe(o) == null);
   const setObj = (id, p) => set(x => ({ objectifs: x.objectifs.map(o => o.id === id ? { ...o, ...p } : o) }));
   const [stats] = useState(() => {
     const jours = daysOf("annuel", year, today);
@@ -250,26 +260,31 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
   const blocs = [
     ...objs.filter(o => o.level === "annuel").map(o => ({ id: o.id, annee: o, nom: o.titre, etapes: etapesDe(o.id) })),
     { id: "", nom: "À rattacher", etapes: etapesDe("") },
-  ].filter(b => b.annee || b.etapes.length).map(b => ({ ...b, reste: [b.annee, ...b.etapes].filter(o => o && o.valide == null).length, faits: b.etapes.filter(o => o.valide).length }));
+  ].filter(b => b.annee || b.etapes.length).map(b => ({ ...b, reste: [b.annee, ...b.etapes].filter(o => o && verdictDe(o) == null).length, faits: b.etapes.filter(o => verdictDe(o)).length }));
   const actif = blocs.find(b => b.id === pilier) || blocs[0];
   const moisDeb = objs.some(o => o.partie) ? 7 : 1;
   const PERIODES = [1, 2, 3, 4].filter(q => q * 3 >= moisDeb).flatMap(q => [`${year}-Q${q}`, ...[2, 1, 0].map(m => `${year}-${String(q * 3 - m).padStart(2, "0")}`)]);
   const nomCle = k => periodLabel(k.includes("Q") ? "trimestriel" : "mensuel", k);
 
-  const verdict = o => (
-    <>
-      <div className="yr-choices">
-        {choix("✓ Fait", o.valide === true, "ok", () => trancher(o, true))}
-        {choix("✕ Pas fait", o.valide === false, "ko", () => trancher(o, false))}
-      </div>
-      {o.valide == null && aVerifier(o) && <p className="yr-alerte">Marqué « Atteint », mais les chiffres disent {o.progress}%. C'est vrai ou pas ?</p>}
-      <Zone label={o.valide === true ? "Ce qui a fait que ça a marché" : o.valide === false ? "La vraie raison" : "Pourquoi"} rows={2} value={o.pourquoi} onChange={v => setObj(o.id, { pourquoi: v })} />
-    </>
-  );
-  const tableObj = o => <TableKrs krs={o.krs || []} onChange={fn => majObj(o, x => ({ krs: fn(x.krs || []) }))} />;
+  const ton = o => ({ true: "ok", false: "ko" })[verdictDe(o)] || "";
+  const verdict = o => {
+    const v = verdictDe(o), m = moyenne(o);
+    return (
+      <>
+        {m != null && <p className={`yr-moy ${ton(o)}`}><b>{m}%</b><span>{v == null ? "à trancher" : v ? "Validé" : "Pas validé"}<small>{o.valide != null && o.valide !== m >= SEUIL ? "choisi par toi" : `validé dès ${SEUIL} % de moyenne`}</small></span></p>}
+        <div className="yr-choices">
+          {choix("✓ Fait", v === true, "ok", () => trancher(o, true))}
+          {choix("✕ Pas fait", v === false, "ko", () => trancher(o, false))}
+        </div>
+        {o.valide == null && aVerifier(o) && <p className="yr-alerte">Marqué « Atteint », mais tes chiffres disent {m}%. Corrige-les ou tranche.</p>}
+        <Zone label={v === true ? "Ce qui a fait que ça a marché" : v === false ? "La vraie raison" : "Pourquoi"} rows={2} value={o.pourquoi} onChange={t => setObj(o.id, { pourquoi: t })} />
+      </>
+    );
+  };
+  const tableObj = o => <TableKrs krs={o.krs || []} onChange={fn => chiffrer(o, fn)} />;
 
   const carteObjectif = o => (
-    <article key={o.id} className={`yr-card yr-obj ${o.level} ${o.valide === true ? "ok" : o.valide === false ? "ko" : ""}`}>
+    <article key={o.id} className={`yr-card yr-obj ${o.level} ${ton(o)}`}>
       <div className="yr-pile">
         <span className="yr-part-nom">{nomPeriode(o)}</span>
         <div className="yr-row"><Champ className="yr-titre" value={o.titre} label="Objectif" onChange={titre => majObj(o, () => ({ titre }))} /><button className="yr-x" aria-label="Supprimer l'objectif" onClick={() => supprObj(o)}><Croix /></button></div>
@@ -322,31 +337,28 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
         <Zone label="Tout, en vrac" value={d.vrac} rows={8} ph="Tout ce que j'ai vécu, comme ça vient…" onChange={v => set({ vrac: v })} />
       </>
     ) },
-    { part: year, nom: "Objectifs et OKR", titre: "Tout ce que j'avais prévu", aide: "Un gros objectif à la fois : ses trimestres, ses mois, puis ton verdict sur l'année. Ce que tu modifies change aussi dans Goals.", badge: reste.length || null, fait: objs.length > 0 && reste.length === 0, body: () => (
+    { part: year, nom: "Objectifs et OKR", titre: "Tout ce que j'avais prévu", aide: "Un gros objectif à la fois : ton verdict sur l'année d'abord, puis ses trimestres et ses mois. Ce que tu modifies change aussi dans Goals.", badge: reste.length || null, fait: objs.length > 0 && reste.length === 0, body: () => (
       <>
         {!actif && <p className="yr-vide">Aucun objectif noté.</p>}
         <div className="yr-onglets">
           {blocs.map(b => (
             <button key={b.id} aria-pressed={b === actif} onClick={() => setPilier(b.id)}>
               <strong>{b.nom}</strong>
+              {b.annee && verdictDe(b.annee) != null && <em className={verdictDe(b.annee) ? "ok" : "ko"}>{verdictDe(b.annee) ? "✓ Validé" : "✕ Pas validé"}{moyenne(b.annee) != null && ` · ${moyenne(b.annee)}%`}</em>}
               <span>{b.annee ? `${b.faits} / ${b.etapes.length} étapes faites` : `${b.etapes.length} sans gros objectif`}</span>
-              {b.reste ? <em className="wait">{b.reste} à trancher</em> : <em className="ok">✓ Tranché</em>}
+              {b.reste > 0 && <em className="wait">{b.reste} à trancher</em>}
             </button>
           ))}
         </div>
         {actif && <section className="yr-arbre" key={actif.id}>
-          {actif.annee && <article className="yr-card yr-obj annuel">
-            <div className="yr-pile"><span className="yr-part-nom">Ce que je visais sur l'année</span><Champ className="yr-titre" value={actif.annee.titre} label="Gros objectif" onChange={titre => majObj(actif.annee, () => ({ titre }))} /></div>
+          {actif.annee && <article className={`yr-card yr-obj annuel ${ton(actif.annee)}`}>
+            <div className="yr-pile"><span className="yr-part-nom">Ce que je visais sur l'année</span><Champ className="yr-titre" value={actif.annee.titre} label="Gros objectif" onChange={titre => majObj(actif.annee, () => ({ titre }))} />{verdict(actif.annee)}</div>
             {tableObj(actif.annee)}
           </article>}
           {!actif.annee && <p className="yr-vide">Dis à quel gros objectif chacun appartient, avec « Fait partie de ».</p>}
+          {actif.annee && <h3 className="yr-gros">Le détail, trimestre par trimestre</h3>}
           {actif.etapes.map(carteObjectif)}
           {actif.annee && <AjoutObj periodes={PERIODES} nom={nomCle} onAdd={(k, t) => ajouterObj(k, t, actif.id)} />}
-          {actif.annee && <article className={`yr-card yr-final ${actif.annee.valide === true ? "ok" : actif.annee.valide === false ? "ko" : ""}`}>
-            <h3 className="yr-gros">Au final, {actif.nom} : fait ou pas ?</h3>
-            <p className="yr-vide">{actif.faits} étape{actif.faits > 1 ? "s" : ""} faite{actif.faits > 1 ? "s" : ""} sur {actif.etapes.length}, {(actif.annee.krs || []).filter(k => krPct(k) >= 100).length} résultat atteint sur {(actif.annee.krs || []).length}.</p>
-            {verdict(actif.annee)}
-          </article>}
         </section>}
       </>
     ) },

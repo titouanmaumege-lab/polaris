@@ -41,7 +41,7 @@
 .yr-onglets strong { margin-bottom: 3px; font: 800 17px var(--font-display); color: var(--c-text); }
 .yr-onglets em { font-style: normal; font-weight: 700; }
 .yr-onglets [aria-pressed=true] { border-color: var(--yr); background: var(--c-surface-3); }
-.yr h3.yr-gros { margin: 8px 0 16px; font-size: 30px; letter-spacing: -.02em; }
+.yr h3.yr-gros { margin: 20px 0 2px; font-size: 22px; letter-spacing: -.02em; }
 .yr-arbre { display: grid; gap: 14px; }
 .yr-obj.annuel { background: color-mix(in srgb, var(--yr) 16%, var(--card)); }
 .yr-obj.mensuel, .yr-ajout-obj { margin-left: 44px; }
@@ -50,10 +50,14 @@
 .yr-ratt { display: flex; align-items: center; gap: 12px; font-size: 14px; color: var(--c-muted); }
 .yr-ratt span { flex: none; }
 .yr .yr-ratt select { flex: 0 1 340px; font-size: 14px; }
-.yr-final { padding: 28px 24px; border: 2px solid var(--yr); }
-.yr-final.ok { border-color: var(--ok); color: inherit; }
-.yr-final.ko { border-color: var(--ko); color: inherit; }
-.yr-final h3.yr-gros { margin: 0; font-size: 24px; }
+.yr-moy { display: flex; align-items: center; gap: 14px; color: var(--wait); }
+.yr-moy.ok { color: var(--ok); }
+.yr-moy.ko { color: var(--ko); }
+.yr-moy b { font: 800 24px var(--font-display); font-variant-numeric: tabular-nums; }
+.yr-moy span { display: grid; font-weight: 700; }
+.yr-moy small { font-size: 13px; font-weight: 400; color: var(--c-muted); }
+.annuel .yr-moy b { font-size: 48px; letter-spacing: -.03em; }
+.annuel .yr-moy span { font-size: 18px; }
 .yr-tkr { display: grid; grid-template-columns: minmax(0, 1fr) 84px 84px 84px 110px 40px; gap: 8px; align-items: center; }
 .yr-tkr + .yr-tkr { margin-top: 8px; }
 .yr .yr-tkr input { font-size: 15px; }
