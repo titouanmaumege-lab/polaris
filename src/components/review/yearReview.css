@@ -84,6 +84,9 @@
 .yr-pile .yr-alerte { margin: 0; }
 .yr-projet { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; align-items: start; }
 .yr-card.yr-projet > * { margin-top: 0; }
+.yr-groupe + .yr-groupe, .yr-groupe + .yr-ajout { margin-top: 32px; }
+.yr-projet.someday { grid-template-columns: minmax(0, 1fr); }
+.yr-projet.someday > .yr-pile { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .yr-obj.ok, .yr-obj.ko { color: inherit; }
 .yr-obj.ok { border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
 .yr-obj.ko { border-color: color-mix(in srgb, var(--ko) 40%, transparent); }

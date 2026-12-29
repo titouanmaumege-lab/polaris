@@ -369,6 +369,25 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
   const pasAlignes = DOMAINES.filter(n => d.domaines[n]?.aligne === false);
   const sansMoyen = d.actions.filter(a => a.quoi.trim() && !a.moyen?.trim()).length;
 
+  // Un projet se commence l'année prochaine ou attend en « someday maybe ». Un trimestre déjà choisi vaut « l'année prochaine ».
+  const debutDe = p => p.debut || (p.quand ? "annee" : "");
+  const carteProjet = p => {
+    const debut = debutDe(p), choisir = v => edit("projets", p.id, { debut: v });
+    return (
+      <section key={p.id} className={`yr-card yr-projet ${debut === "someday" ? "someday" : ""}`}>
+        <div className="yr-pile">
+          <div className="yr-row"><input className="yr-titre" value={p.nom || ""} placeholder="Nom du projet" aria-label="Nom du projet" onChange={e => edit("projets", p.id, { nom: e.target.value })} />{suppr("projets", p, "Supprimer le projet")}</div>
+          <div className="yr-choices">{choix(`Je commence en ${next}`, debut === "annee", "ok", () => choisir("annee"))}{choix("Someday maybe", debut === "someday", "wait", () => choisir("someday"))}</div>
+          {debut !== "someday" && <select value={p.quand || ""} aria-label="Quand" onChange={e => edit("projets", p.id, { quand: e.target.value, debut: debut || "annee" })}>{QUAND.map(q => <option key={q} value={q}>{q || "Quand"}</option>)}</select>}
+        </div>
+        {debut !== "someday" && <>
+          <Zone label="Il est fini quand…" rows={3} value={p.resultat} onChange={v => edit("projets", p.id, { resultat: v })} />
+          <Zone label="Premier pas" rows={3} value={p.pas} onChange={v => edit("projets", p.id, { pas: v })} />
+        </>}
+      </section>
+    );
+  };
+
   // ── Chapitres ─────────────────────────────────────────────────────────────
   const CHAPITRES = [
     { part: year, nom: "Mon année", titre: "Mon année, période par période", aide: "Ce que tu as vécu, ce que tu en gardes.", fait: d.chapitres.length > 0, body: () => (
@@ -501,18 +520,12 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
         </>
       );
     } },
-    { part: "Annexe", nom: "Mes projets", titre: "Mes projets", aide: "Ce que je construis, en plus de mes objectifs. Un chiffre à atteindre va dans les objectifs, pas ici.", badge: d.projets.length || null, fait: d.projets.length > 0 && d.projets.every(p => p.resultat?.trim() && p.pas?.trim()), body: () => (
+    { part: "Annexe", nom: "Mes projets", titre: "Mes projets", aide: "Ce que je construis, en plus de mes objectifs. Un chiffre à atteindre va dans les objectifs, pas ici.", badge: d.projets.length || null, fait: d.projets.length > 0 && d.projets.every(p => debutDe(p) === "someday" || (debutDe(p) && p.resultat?.trim() && p.pas?.trim())), body: () => (
       <>
-        <div className="yr-pile">
-          {d.projets.map(p => (
-            <section key={p.id} className="yr-card yr-projet">
-              <div className="yr-pile"><div className="yr-row"><input className="yr-titre" value={p.nom || ""} placeholder="Nom du projet" aria-label="Nom du projet" onChange={e => edit("projets", p.id, { nom: e.target.value })} />{suppr("projets", p, "Supprimer le projet")}</div>
-              <select value={p.quand || ""} aria-label="Quand" onChange={e => edit("projets", p.id, { quand: e.target.value })}>{QUAND.map(q => <option key={q} value={q}>{q || "Quand"}</option>)}</select></div>
-              <Zone label="Il est fini quand…" rows={3} value={p.resultat} onChange={v => edit("projets", p.id, { resultat: v })} />
-              <Zone label="Premier pas" rows={3} value={p.pas} onChange={v => edit("projets", p.id, { pas: v })} />
-            </section>
-          ))}
-        </div>
+        {[["", "À classer"], ["annee", `Je commence en ${next}`], ["someday", "Someday maybe"]].map(([g, nom]) => {
+          const liste = d.projets.filter(p => debutDe(p) === g);
+          return liste.length > 0 && <div key={g} className="yr-pile yr-groupe"><h3>{nom}</h3>{liste.map(carteProjet)}</div>;
+        })}
         <Ajout ph="Nouveau projet" onAdd={nom => add("projets", { nom, domaine: "Business", quand: "", resultat: "", pas: "" })} />
       </>
     ) },
