@@ -8,7 +8,7 @@ import { getLS, setLS } from "../../utils/storage";
 import { uid } from "../../utils/id";
 import { todayStr, computeCloture } from "../../utils/date";
 import { krPct, krsProgress } from "../../utils/math";
-import { habitValidated, habitsPctByHabit, workMinutes } from "../../utils/reviewStats";
+import { habitValidated, habitsPctByHabit } from "../../utils/reviewStats";
 import { daysOf, findReview, goalKey, goalsOfPeriod, periodLabel, periodeOf } from "../../utils/periodReview";
 import "./yearReview.css";
 
@@ -31,7 +31,6 @@ const verdictAuto = o => {
 
 // Une année peut être coupée en deux : les objectifs annuels de la 2e partie portent « P2 »
 // dans leur titre. Les autres objectifs suivent leur parent, sinon leur date. 0 = pas de coupure.
-const PARTIES = { 1: ["1re partie", "Jusqu'à l'été"], 2: ["2e partie", "Depuis juillet"] };
 const partieDe = (goals, year, o, level, key) => {
   const annuels = (goals.annuel || []).filter(a => goalKey(a, "annuel") === year);
   const estP2 = a => /\bP2\b/.test(a.titre || "");
@@ -46,6 +45,12 @@ const partieDe = (goals, year, o, level, key) => {
   return (level === "mensuel" ? Number(key.slice(5)) >= 7 : Number(key.slice(6)) >= 3) ? 2 : 1;
 };
 
+// Copie d'un objectif Polaris gardée dans la review.
+const copie = o => ({
+  id: o.id, titre: o.titre, statut: o.statut, progress: progressOf(o), parentId: o.parentId, spaces: o.spaces || [],
+  krs: (o.krs || []).map(k => ({ id: k.id, nom: k.nom || "", depart: k.depart ?? 0, actuelle: k.actuelle ?? k.depart ?? null, cible: k.cible ?? null })),
+});
+
 // Tous les objectifs de l'année (année, trimestres, mois), avec leur verdict.
 function yearGoals(goals, year, review) {
   const reviews = getLS("lp_monthly_reviews", []);
@@ -58,15 +63,31 @@ function yearGoals(goals, year, review) {
     .filter(x => x.key?.slice(0, 4) === year)
     .sort((a, b) => a.key.localeCompare(b.key))
     .map(({ o, key }) => {
-      const base = {
-        level, periodKey: key, partie: partieDe(goals, year, o, level, key), id: o.id, titre: o.titre, statut: o.statut, progress: progressOf(o),
-        krs: (o.krs || []).map(k => ({ nom: k.nom || "", depart: k.depart ?? 0, actuelle: k.actuelle ?? k.depart ?? null, cible: k.cible ?? null })),
-      };
+      const base = { level, periodKey: key, ...copie(o) };
       const old = saved.find(s => s.id === o.id) || (findReview(reviews, level, key)?.objs || []).find(s => s.id === o.id);
-      return { ...base, valide: old?.valide ?? verdictAuto(base), pourquoi: old?.pourquoi || "" };
+      return { ...base, pilier: saved.find(s => s.id === o.id)?.pilier, partie: saved.find(s => s.id === o.id)?.partie ?? partieDe(goals, year, o, level, key), valide: old?.valide ?? verdictAuto(base), pourquoi: old?.pourquoi || "" };
     }));
   const ids = new Set(live.map(o => o.id));
   return [...live, ...saved.filter(o => !ids.has(o.id))];
+}
+
+// Range chaque trimestre et chaque mois sous un gros objectif de l'année :
+// choix fait dans la review, sinon parent dans Goals, sinon même sphère. "" = à rattacher.
+function rangerParPilier(objs) {
+  const piliers = objs.filter(o => o.level === "annuel");
+  const estPilier = id => piliers.some(p => p.id === id);
+  const parLien = o => {
+    if (estPilier(o.pilier)) return o.pilier;
+    let x = o;
+    for (let i = 0; x && i < 4; i++) { if (estPilier(x.id)) return x.id; const id = x.parentId; x = objs.find(t => t.id === id); }
+    return "";
+  };
+  const meme = (a, b) => a.split(" ")[0] === b.split(" ")[0]; // "Sport" et "Sport & Santé"
+  const parSphere = o => {
+    const sp = o.spaces?.[0];
+    return (sp && objs.map(x => (x.spaces || []).slice(0, 1).some(y => meme(y, sp)) ? parLien(x) : "").find(Boolean)) || "";
+  };
+  return new Map(objs.map(o => [o.id, parLien(o) || parSphere(o)]));
 }
 
 const lignes = t => (t || "").split("\n").map(l => l.replace(/^[•\-\s]+/, "").trim()).filter(Boolean);
@@ -107,7 +128,7 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
     };
   });
   const [step, setStep] = useState(0);
-  const [filtre, setFiltre] = useState("tous");
+  const [pilier, setPilier] = useState(null);
   const [saved, setSaved] = useState(true);
   const mainRef = useRef(null);
 
@@ -174,15 +195,42 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
     setLS("lp_goals", g); setGoals(g); onGoals?.(g);
   };
   const patchGoal = (level, id, p) => saveGoals(g => ({ ...g, [level]: (g[level] || []).map(o => o.id === id ? { ...o, ...p(o) } : o) }));
-  const addGoal = (level, key, titre) => {
+  const addGoal = (level, key, titre, id = uid(), parentId) => {
     const periode = periodeOf(level, key);
-    saveGoals(g => ({ ...g, [level]: [...(g[level] || []), { id: uid(), titre, statut: "Ça arrive", spaces: [], krs: [], periode, dateCloture: computeCloture(periode) }] }));
+    saveGoals(g => ({ ...g, [level]: [...(g[level] || []), { id, titre, statut: "Ça arrive", spaces: [], krs: [], periode, dateCloture: computeCloture(periode), ...(parentId ? { parentId } : {}) }] }));
+  };
+
+  // Objectifs de l'année passée : la modification part dans Goals ET dans la copie de la review.
+  const majObj = (o, p, verdict = {}) => {
+    const vivant = (getLS("lp_goals", {})[o.level] || []).find(x => x.id === o.id) || o;
+    const n = { ...vivant, ...p(vivant) };
+    if (n.archived && n.clotureProgress != null) n.clotureProgress = krsProgress(n.krs || []) ?? n.clotureProgress;
+    patchGoal(o.level, o.id, () => n);
+    set(x => ({ objectifs: x.objectifs.map(y => y.id === o.id ? { ...y, ...copie(n), ...verdict } : y) }));
+  };
+  const trancher = (o, v) => {
+    const valide = o.valide === v ? null : v;
+    majObj(o, () => ({ statut: valide === true ? "Atteint" : valide === false ? "Échoué" : "En cours" }), { valide });
+  };
+  const ajouterObj = (key, titre, pil) => {
+    const id = uid(), level = key.includes("Q") ? "trimestriel" : "mensuel", parentId = parentDe(pil, level, key);
+    addGoal(level, key, titre, id, parentId);
+    set(x => ({ objectifs: [...x.objectifs, { level, periodKey: key, partie: x.objectifs.some(o => o.partie) ? 2 : 0, id, titre, pilier: pil, parentId, spaces: [], statut: "Ça arrive", progress: null, krs: [], valide: null, pourquoi: "" }] }));
+  };
+  // Dans Goals, un trimestre a pour parent l'année, et un mois le trimestre du même gros objectif.
+  const parentDe = (pil, level, key) => level === "trimestriel" ? pil
+    : objs.find(o => o.level === "trimestriel" && range.get(o.id) === pil && Number(o.periodKey.slice(6)) === Math.ceil(Number(key.slice(5)) / 3))?.id;
+  const rattacher = (o, pil) => majObj(o, x => ({ parentId: parentDe(pil, o.level, o.periodKey) || x.parentId }), { pilier: pil });
+  const supprObj = o => {
+    if (!window.confirm(`Supprimer « ${o.titre} » ? Il disparaît aussi de Goals.`)) return;
+    saveGoals(g => ({ ...g, [o.level]: (g[o.level] || []).filter(x => x.id !== o.id) }));
+    set(x => ({ objectifs: x.objectifs.filter(y => y.id !== o.id) }));
   };
 
   // ── Chiffres ──────────────────────────────────────────────────────────────
-  const objs = d.objectifs;
-  const ok = objs.filter(o => o.valide === true);
-  const ko = objs.filter(o => o.valide === false);
+  // Année coupée en deux : seule la 2e partie est affichée (la 1re reste enregistrée).
+  const objs = d.objectifs.filter(o => o.partie !== 1);
+  const range = rangerParPilier(objs);
   const reste = objs.filter(o => o.valide == null);
   const setObj = (id, p) => set(x => ({ objectifs: x.objectifs.map(o => o.id === id ? { ...o, ...p } : o) }));
   const [stats] = useState(() => {
@@ -192,45 +240,47 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
       const debut = jours.find(j => habitValidated(h, j));
       return debut ? habitsPctByHabit([h], jours.filter(j => j >= debut)) : [];
     }).sort((a, b) => b.pct - a.pct);
-    const dansAnnee = x => (x || "").slice(0, 4) === year;
-    return {
-      habits,
-      heures: Math.round(workMinutes(getLS("lp_workperf", []).filter(s => dansAnnee(s.date))) / 60),
-      semaines: getLS("lp_weekly_reviews", []).filter(r => dansAnnee(r.weekStart)).length,
-    };
+    return { habits };
   });
 
   const choix = (label, on, tone, onClick) => <button className={`yr-choix ${on ? `on ${tone}` : ""}`} aria-pressed={on} onClick={onClick}>{label}</button>;
   const nomPeriode = o => o.level === "annuel" ? `Année ${year}` : periodLabel(o.level, o.periodKey);
+  const rang = o => o.level === "trimestriel" ? Number(o.periodKey.slice(6)) * 100 : Math.ceil(Number(o.periodKey.slice(5)) / 3) * 100 + Number(o.periodKey.slice(5));
+  const etapesDe = id => objs.filter(o => o.level !== "annuel" && range.get(o.id) === id).sort((a, b) => rang(a) - rang(b));
+  const blocs = [
+    ...objs.filter(o => o.level === "annuel").map(o => ({ id: o.id, annee: o, nom: o.titre, etapes: etapesDe(o.id) })),
+    { id: "", nom: "À rattacher", etapes: etapesDe("") },
+  ].filter(b => b.annee || b.etapes.length).map(b => ({ ...b, reste: [b.annee, ...b.etapes].filter(o => o && o.valide == null).length, faits: b.etapes.filter(o => o.valide).length }));
+  const actif = blocs.find(b => b.id === pilier) || blocs[0];
+  const moisDeb = objs.some(o => o.partie) ? 7 : 1;
+  const PERIODES = [1, 2, 3, 4].filter(q => q * 3 >= moisDeb).flatMap(q => [`${year}-Q${q}`, ...[2, 1, 0].map(m => `${year}-${String(q * 3 - m).padStart(2, "0")}`)]);
+  const nomCle = k => periodLabel(k.includes("Q") ? "trimestriel" : "mensuel", k);
+
+  const verdict = o => (
+    <>
+      <div className="yr-choices">
+        {choix("✓ Fait", o.valide === true, "ok", () => trancher(o, true))}
+        {choix("✕ Pas fait", o.valide === false, "ko", () => trancher(o, false))}
+      </div>
+      {o.valide == null && aVerifier(o) && <p className="yr-alerte">Marqué « Atteint », mais les chiffres disent {o.progress}%. C'est vrai ou pas ?</p>}
+      <Zone label={o.valide === true ? "Ce qui a fait que ça a marché" : o.valide === false ? "La vraie raison" : "Pourquoi"} rows={2} value={o.pourquoi} onChange={v => setObj(o.id, { pourquoi: v })} />
+    </>
+  );
+  const tableObj = o => <TableKrs krs={o.krs || []} onChange={fn => majObj(o, x => ({ krs: fn(x.krs || []) }))} />;
 
   const carteObjectif = o => (
-    <article key={o.id} className={`yr-card yr-obj ${o.valide === true ? "ok" : o.valide === false ? "ko" : ""}`}>
-      <div className="yr-obj-titre">
-        {o.level !== "annuel" && <span className="yr-quand">{nomPeriode(o)}</span>}
-        <h4>{o.titre}</h4>
-        {o.progress != null && <b className="yr-pct">{o.progress}%</b>}
+    <article key={o.id} className={`yr-card yr-obj ${o.level} ${o.valide === true ? "ok" : o.valide === false ? "ko" : ""}`}>
+      <div className="yr-pile">
+        <span className="yr-part-nom">{nomPeriode(o)}</span>
+        <div className="yr-row"><Champ className="yr-titre" value={o.titre} label="Objectif" onChange={titre => majObj(o, () => ({ titre }))} /><button className="yr-x" aria-label="Supprimer l'objectif" onClick={() => supprObj(o)}><Croix /></button></div>
+        {verdict(o)}
       </div>
-      <div className="yr-obj-corps">
-        {(o.krs || []).length > 0 && <div className="yr-krs">{o.krs.map((k, i) => (
-          <div key={i} className="yr-kr">
-            <span>{k.nom || "Résultat clé"}</span><b>{k.actuelle ?? "—"} / {k.cible ?? "—"}</b>
-            {k.depart != null && <i style={{ "--p": `${krPct(k)}%` }} />}
-          </div>
-        ))}</div>}
-        {o.valide == null && aVerifier(o) && <p className="yr-alerte">Marqué « Atteint », mais les chiffres disent {o.progress}%. C'est vrai ou pas ?</p>}
-        {o.valide != null && <input value={o.pourquoi || ""} onChange={e => setObj(o.id, { pourquoi: e.target.value })} placeholder={o.valide ? "Ce qui a fait que ça a marché" : "La vraie raison, en une ligne"} aria-label="Pourquoi" />}
-      </div>
-      <div className="yr-choices">
-        {choix("✓ Fait", o.valide === true, "ok", () => setObj(o.id, { valide: o.valide === true ? null : true }))}
-        {choix("✕ Pas fait", o.valide === false, "ko", () => setObj(o.id, { valide: o.valide === false ? null : false }))}
+      <div className="yr-pile">
+        {tableObj(o)}
+        <label className="yr-ratt"><span>Fait partie de</span><select value={range.get(o.id)} onChange={e => rattacher(o, e.target.value)}>{!range.get(o.id) && <option value="">À choisir</option>}{blocs.filter(b => b.annee).map(b => <option key={b.id} value={b.id}>{b.nom}</option>)}</select></label>
       </div>
     </article>
   );
-
-  const visibles = objs.filter(o => filtre === "tous" || (filtre === "ok" ? o.valide === true : filtre === "ko" ? o.valide === false : o.valide == null));
-  const parties = [...new Set(objs.map(o => o.partie || 0))].sort();
-  const nomPartie = p => PARTIES[p] || [`Année ${year}`, ""];
-  const NIVEAUX = [["annuel", "Objectifs de l'année"], ["trimestriel", "Trimestre par trimestre"], ["mensuel", "Mois par mois"]];
   const nextAnnuel = goalsOfPeriod(goals, "annuel", next).filter(o => !o.archived);
   const lt = (goals.lt || []).filter(o => !o.archived);
   const essentiels = d.liste.filter(l => l.star && l.texte?.trim());
@@ -242,9 +292,8 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
         <h3>{level === "annuel" ? `Année ${next}` : periodLabel(level, key)}</h3>
         {list.map(o => (
           <article key={o.id} className="yr-card">
-            <input className="yr-titre" defaultValue={o.titre} aria-label="Objectif" onBlur={e => { const t = e.target.value.trim(); if (t && t !== o.titre) patchGoal(level, o.id, () => ({ titre: t })); }} />
-            <div className="yr-krs">{(o.krs || []).map((k, i) => <div key={k.id || i} className="yr-kr"><span>{k.nom}</span><b>{k.actuelle ?? k.depart ?? 0} → {k.cible}</b><i style={{ "--p": `${krPct(k)}%` }} /></div>)}</div>
-            {(o.krs || []).length < 8 && <AjoutKr onAdd={kr => patchGoal(level, o.id, x => ({ krs: [...(x.krs || []), kr] }))} />}
+            <Champ className="yr-titre" value={o.titre} label="Objectif" onChange={titre => patchGoal(level, o.id, () => ({ titre }))} />
+            <TableKrs krs={o.krs || []} onChange={fn => patchGoal(level, o.id, x => ({ krs: fn(x.krs || []) }))} />
           </article>
         ))}
         {list.length < max
@@ -256,74 +305,49 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
 
   // ── Chapitres ─────────────────────────────────────────────────────────────
   const CHAPITRES = [
-    { part: year, nom: "Vue d'ensemble", titre: `${year}, sans se mentir`, aide: `Ce que tu as fait, ce que tu n'as pas fait, et où tu vas en ${next}. Cette page se remplit avec le reste.`, body: () => (
+    { part: year, nom: "Mon année", titre: "Mon année, période par période", aide: "Ce que tu as vécu, ce que tu en gardes.", fait: d.chapitres.length > 0, body: () => (
       <>
-        {parties.map(p => {
-          const l = objs.filter(o => (o.partie || 0) === p), n = v => l.filter(o => v === null ? o.valide == null : o.valide === v).length;
-          return (
-            <section key={p} className="yr-bande">
-              <div><h3>{nomPartie(p)[0]}</h3><p>{nomPartie(p)[1]}</p></div>
-              {[[l.length, "objectifs fixés", ""], [n(true), "faits", "ok"], [n(false), "pas faits", "ko"], [n(null), "à trancher", "wait"]].map(([v, t, c]) => <div key={t} className={c}><b>{v}</b><span>{t}</span></div>)}
+        <div className="yr-periodes">
+          {d.chapitres.map((c, i) => (
+            <section key={c.id} className="yr-card">
+              <span className="yr-part-nom">{i === 0 ? "1re" : `${i + 1}e`} période</span>
+              <div className="yr-row"><input className="yr-titre" value={c.titre || ""} placeholder="Nom de la période" aria-label="Nom de la période" onChange={e => edit("chapitres", c.id, { titre: e.target.value })} />{suppr("chapitres", c, "Supprimer la période")}</div>
+              <Zone label="Victoires" tone="ok" rows={4} value={c.win} onChange={v => edit("chapitres", c.id, { win: v })} />
+              <Zone label="Galères" tone="ko" rows={4} value={c.loss} onChange={v => edit("chapitres", c.id, { loss: v })} />
+              <Zone label="Ce que j'en retiens" rows={3} value={c.lecon} onChange={v => edit("chapitres", c.id, { lecon: v })} />
             </section>
-          );
-        })}
-        {(stats.heures > 0 || stats.semaines > 0) && <p className="yr-vide">{[stats.heures > 0 && `${stats.heures} h de travail notées`, stats.semaines > 0 && `${stats.semaines} reviews de semaine`].filter(Boolean).join(" · ")}</p>}
-        {d.rappel.text && (
-          <section className="yr-card"><span className="yr-label">Ce que tu avais décidé de changer</span><p>{d.rappel.text}</p>
-            <div className="yr-choices">{["oui", "non"].map(v => <span key={v}>{choix(v === "oui" ? "Je l'ai fait" : "Pas fait", d.rappel.fait === v, v === "oui" ? "ok" : "ko", () => sub("rappel", "fait", d.rappel.fait === v ? "" : v))}</span>)}</div>
-          </section>
-        )}
-        <section className="yr-table">
-          <div className="yr-tr yr-th"><span /><h3 className="ok">Ce que j'ai fait</h3><h3 className="ko">Ce que je n'ai pas fait</h3></div>
-          {[["En résumé", d.win, d.loss], ...DOMAINES.map(n => [n, d.domaines[n]?.fait, d.domaines[n]?.pasfait, d.domaines[n]?.note])]
-            .filter(([, a, b]) => lignes(a).length || lignes(b).length)
-            .map(([n, a, b, note]) => <div key={n} className="yr-tr"><h4>{n}{note != null && <em>{note}/10</em>}</h4><Puces items={lignes(a)} vide="—" /><Puces items={lignes(b)} vide="—" /></div>)}
-        </section>
-        <section className="yr-cap">
-          <h3>Cap {next}</h3>
-          <p className="yr-phrase">{d.identite.phrase || d.change || `Ta phrase pour ${next} s'affichera ici.`}</p>
-          <div className="yr-trois">
-            <div><span className="yr-label">Objectifs</span><Puces items={nextAnnuel.map(o => o.titre)} vide="Aucun pour l'instant." /></div>
-            <div><span className="yr-label">Projets</span><Puces items={d.projets.filter(p => p.nom?.trim()).map(p => p.quand ? `${p.nom} (${p.quand})` : p.nom)} vide="Aucun pour l'instant." /></div>
-            <div><span className="yr-label">L'essentiel</span><Puces items={essentiels.map(l => l.texte)} vide="Mets une étoile dans ta liste." /></div>
-          </div>
-        </section>
-      </>
-    ) },
-    { part: year, nom: "Mon année", titre: "Mon année, période par période", aide: "Raconte tout, puis découpe en périodes.", fait: d.chapitres.length > 0, body: () => (
-      <>
-        {d.chapitres.map(c => (
-          <section key={c.id} className="yr-card">
-            <div className="yr-row"><input className="yr-titre" value={c.titre || ""} placeholder="Nom de la période" aria-label="Nom de la période" onChange={e => edit("chapitres", c.id, { titre: e.target.value })} />{suppr("chapitres", c, "Supprimer la période")}</div>
-            <div className="yr-trois">
-              <Zone label="Victoires" tone="ok" value={c.win} onChange={v => edit("chapitres", c.id, { win: v })} />
-              <Zone label="Galères" tone="ko" value={c.loss} onChange={v => edit("chapitres", c.id, { loss: v })} />
-              <Zone label="Ce que j'en retiens" value={c.lecon} onChange={v => edit("chapitres", c.id, { lecon: v })} />
-            </div>
-          </section>
-        ))}
+          ))}
+        </div>
         {plus("+ Une période", () => add("chapitres", { titre: "", win: "", loss: "", lecon: "" }))}
         <Zone label="Tout, en vrac" value={d.vrac} rows={8} ph="Tout ce que j'ai vécu, comme ça vient…" onChange={v => set({ vrac: v })} />
       </>
     ) },
-    { part: year, nom: "Objectifs et OKR", titre: "Tout ce que j'avais prévu", aide: "Chaque objectif de l'année, du trimestre et du mois. Fait ou pas fait, et pourquoi.", badge: reste.length || null, fait: objs.length > 0 && reste.length === 0, body: () => (
+    { part: year, nom: "Objectifs et OKR", titre: "Tout ce que j'avais prévu", aide: "Un gros objectif à la fois : ses trimestres, ses mois, puis ton verdict sur l'année. Ce que tu modifies change aussi dans Goals.", badge: reste.length || null, fait: objs.length > 0 && reste.length === 0, body: () => (
       <>
-        <div className="yr-choices yr-filtres">
-          {[["tous", "Tous", objs.length], ["wait", "À trancher", reste.length], ["ok", "Faits", ok.length], ["ko", "Pas faits", ko.length]].map(([k, l, n]) => <span key={k}>{choix(`${l} ${n}`, filtre === k, k === "tous" ? "" : k, () => setFiltre(k))}</span>)}
+        {!actif && <p className="yr-vide">Aucun objectif noté.</p>}
+        <div className="yr-onglets">
+          {blocs.map(b => (
+            <button key={b.id} aria-pressed={b === actif} onClick={() => setPilier(b.id)}>
+              <strong>{b.nom}</strong>
+              <span>{b.annee ? `${b.faits} / ${b.etapes.length} étapes faites` : `${b.etapes.length} sans gros objectif`}</span>
+              {b.reste ? <em className="wait">{b.reste} à trancher</em> : <em className="ok">✓ Tranché</em>}
+            </button>
+          ))}
         </div>
-        {visibles.length === 0 && <p className="yr-vide">Rien ici.</p>}
-        {parties.map(p => {
-          const l = visibles.filter(o => (o.partie || 0) === p);
-          return l.length > 0 && (
-            <section key={p} className="yr-partie">
-              <div className="yr-partie-tete"><h3>{nomPartie(p)[0]}</h3><p>{nomPartie(p)[1]}</p></div>
-              {NIVEAUX.map(([niv, nom]) => {
-                const x = l.filter(o => o.level === niv);
-                return x.length > 0 && <section key={niv} className="yr-bloc"><h5>{nom}</h5>{x.map(carteObjectif)}</section>;
-              })}
-            </section>
-          );
-        })}
+        {actif && <section className="yr-arbre" key={actif.id}>
+          {actif.annee && <article className="yr-card yr-obj annuel">
+            <div className="yr-pile"><span className="yr-part-nom">Ce que je visais sur l'année</span><Champ className="yr-titre" value={actif.annee.titre} label="Gros objectif" onChange={titre => majObj(actif.annee, () => ({ titre }))} /></div>
+            {tableObj(actif.annee)}
+          </article>}
+          {!actif.annee && <p className="yr-vide">Dis à quel gros objectif chacun appartient, avec « Fait partie de ».</p>}
+          {actif.etapes.map(carteObjectif)}
+          {actif.annee && <AjoutObj periodes={PERIODES} nom={nomCle} onAdd={(k, t) => ajouterObj(k, t, actif.id)} />}
+          {actif.annee && <article className={`yr-card yr-final ${actif.annee.valide === true ? "ok" : actif.annee.valide === false ? "ko" : ""}`}>
+            <h3 className="yr-gros">Au final, {actif.nom} : fait ou pas ?</h3>
+            <p className="yr-vide">{actif.faits} étape{actif.faits > 1 ? "s" : ""} faite{actif.faits > 1 ? "s" : ""} sur {actif.etapes.length}, {(actif.annee.krs || []).filter(k => krPct(k) >= 100).length} résultat atteint sur {(actif.annee.krs || []).length}.</p>
+            {verdict(actif.annee)}
+          </article>}
+        </section>}
       </>
     ) },
     { part: year, nom: "Domaines de vie", titre: "Où j'en suis, domaine par domaine", aide: "Une note sur 10, puis les faits.", fait: DOMAINES.every(n => d.domaines[n]?.note != null), body: () => DOMAINES.map(nom => {
@@ -342,8 +366,13 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
         </section>
       );
     }) },
-    { part: year, nom: "Le bilan", titre: "Ce qui a marché, ce qui a coincé", aide: "Une idée par ligne. Ces lignes remontent dans la vue d'ensemble.", fait: !!(d.win && d.loss), body: () => (
+    { part: year, nom: "Le bilan", titre: "Ce qui a marché, ce qui a coincé", aide: "Une idée par ligne.", fait: !!(d.win && d.loss), body: () => (
       <>
+        {d.rappel.text && (
+          <section className="yr-card"><span className="yr-label">Ce que tu avais décidé de changer</span><p>{d.rappel.text}</p>
+            <div className="yr-choices">{["oui", "non"].map(v => <span key={v}>{choix(v === "oui" ? "Je l'ai fait" : "Pas fait", d.rappel.fait === v, v === "oui" ? "ok" : "ko", () => sub("rappel", "fait", d.rappel.fait === v ? "" : v))}</span>)}</div>
+          </section>
+        )}
         <div className="yr-deux">
           <Zone label="Ce qui a marché" tone="ok" rows={8} value={d.win} onChange={v => set({ win: v })} />
           <Zone label="Ce qui a coincé" tone="ko" rows={8} value={d.loss} onChange={v => set({ loss: v })} />
@@ -400,7 +429,7 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
     ) },
     { part: next, nom: `Objectifs ${next}`, titre: `Mes objectifs ${next}`, aide: "Ce sont tes vrais objectifs Polaris : ce que tu écris ici apparaît dans Goals.", fait: nextAnnuel.length > 0, body: () => (
       <>
-        {lt.length > 0 && <section className="yr-card"><span className="yr-label">Ils doivent servir ton long terme</span><Puces items={lt.map(o => o.titre)} />
+        {lt.length > 0 && <section className="yr-card"><span className="yr-label">Ils doivent servir ton long terme</span><div className="yr-pile">{lt.map(o => <Champ key={o.id} value={o.titre} label="Objectif long terme" onChange={titre => patchGoal("lt", o.id, () => ({ titre }))} />)}</div>
           <div className="yr-choices">{choix("Aligné", d.align.lt?.ok === true, "ok", () => sub("align", "lt", { ...d.align.lt, ok: d.align.lt?.ok === true ? undefined : true }))}{choix("À revoir", d.align.lt?.ok === false, "wait", () => sub("align", "lt", { ...d.align.lt, ok: d.align.lt?.ok === false ? undefined : false }))}</div>
           {d.align.lt?.ok === false && <input value={d.align.lt.note || ""} placeholder="Ce qui doit changer…" aria-label="Ce qui doit changer" onChange={e => sub("align", "lt", { ...d.align.lt, note: e.target.value })} />}
         </section>}
@@ -412,8 +441,18 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
         </section>
       </>
     ) },
-    { part: next, nom: "Le cap", titre: "La seule chose que je change", aide: `Une phrase. Elle te sera reposée à la review ${next}.`, fait: !!d.change, body: () => (
-      <div className="yr-phrase-zone"><Zone rows={3} value={d.change} ph="Ce que je change, concrètement." onChange={v => set({ change: v })} /></div>
+    { part: next, nom: `Le cap ${next}`, titre: `Mon cap ${next}`, aide: "Tout ce que tu viens de décider, sur une page.", fait: !!d.change, body: () => (
+      <>
+        <div className="yr-phrase-zone"><Zone label={`En ${next}, je suis…`} rows={2} value={d.identite.phrase} onChange={v => sub("identite", "phrase", v)} /></div>
+        <div className="yr-trois">
+          {[[`Objectifs ${next}`, "Objectifs", nextAnnuel.map(o => o.titre), "Aucun pour l'instant."],
+            ["Projets", "Projets", d.projets.filter(p => p.nom?.trim()).map(p => p.quand ? `${p.nom} (${p.quand})` : p.nom), "Aucun pour l'instant."],
+            ["Tout ce que je veux faire", "L'essentiel", essentiels.map(l => l.texte), "Mets une étoile dans ta liste."]].map(([chap, nom, items, vide]) => (
+            <section key={nom} className="yr-card"><h3>{nom}</h3><Puces items={items} vide={vide} /><button className="yr-lien" onClick={() => go(CHAPITRES.findIndex(c => c.nom === chap))}>Modifier</button></section>
+          ))}
+        </div>
+        <div className="yr-phrase-zone"><Zone label={`La seule chose que je change (reposée à la review ${next})`} rows={2} value={d.change} ph="Ce que je change, concrètement." onChange={v => set({ change: v })} /></div>
+      </>
     ) },
   ];
 
@@ -442,7 +481,7 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
           {cur.body()}
           <footer>
             {step > 0 ? <button className="yr-prev" onClick={() => go(step - 1)}>Retour</button> : <span />}
-            <button className="yr-next" onClick={() => step < CHAPITRES.length - 1 ? go(step + 1) : go(0)}>{step < CHAPITRES.length - 1 ? `Suite : ${CHAPITRES[step + 1].nom}` : "Voir la vue d'ensemble"}</button>
+            <button className="yr-next" onClick={() => step < CHAPITRES.length - 1 ? go(step + 1) : onClose()}>{step < CHAPITRES.length - 1 ? `Suite : ${CHAPITRES[step + 1].nom}` : "Terminer"}</button>
           </footer>
         </div>
       </main>
@@ -451,10 +490,51 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
   );
 }
 
+// Champ qui enregistre à chaque frappe valide ; un champ vidé reprend sa valeur en sortant.
+function Champ({ value, onChange, label, nombre, className }) {
+  const [t, setT] = useState(null);
+  const saisir = v => {
+    setT(v);
+    const n = nombre ? Number(v.trim().replace(",", ".")) : v.trim();
+    if (v.trim() && !(nombre && isNaN(n))) onChange(n);
+  };
+  return <input className={className} inputMode={nombre ? "decimal" : undefined} aria-label={label} title={nombre ? undefined : value} value={t ?? value ?? ""} onChange={e => saisir(e.target.value)} onBlur={() => setT(null)} />;
+}
+
+// Résultats chiffrés d'un objectif, tous modifiables.
+function TableKrs({ krs, onChange }) {
+  const maj = (i, p) => onChange(l => l.map((k, j) => (krs[i].id ? k.id === krs[i].id : j === i) ? { ...k, ...p } : k));
+  const retirer = i => window.confirm(`Supprimer « ${krs[i].nom} » ?`) && onChange(l => l.filter((k, j) => krs[i].id ? k.id !== krs[i].id : j !== i));
+  return (
+    <div className="yr-tk">
+      {krs.length > 0 && <div className="yr-tkr yr-tk-tete"><span>Résultat</span><span>Départ</span><span>Atteint</span><span>Cible</span><span>Avancée</span><span /></div>}
+      {krs.map((k, i) => {
+        const p = krPct(k);
+        return (
+          <div key={k.id || i} className="yr-tkr">
+            <Champ value={k.nom} label="Résultat" onChange={nom => maj(i, { nom })} />
+            <Champ nombre value={k.depart ?? 0} label="Départ" onChange={depart => maj(i, { depart })} />
+            <Champ nombre value={k.actuelle ?? k.depart ?? 0} label="Atteint" onChange={actuelle => maj(i, { actuelle })} />
+            <Champ nombre value={k.cible ?? 0} label="Cible" onChange={cible => maj(i, { cible })} />
+            <div className={`yr-av ${p >= 100 ? "plein" : ""}`}><b>{p}%</b><i style={{ "--p": `${p}%` }} /></div>
+            <button className="yr-x" aria-label="Supprimer le résultat" onClick={() => retirer(i)}><Croix /></button>
+          </div>
+        );
+      })}
+      {krs.length < 8 && <AjoutKr onAdd={kr => onChange(l => [...l, kr])} />}
+    </div>
+  );
+}
+
 function Ajout({ ph, onAdd }) {
   const [t, setT] = useState("");
   const ok = () => { if (t.trim()) { onAdd(t.trim()); setT(""); } };
   return <div className="yr-row yr-ajout"><input value={t} placeholder={ph} aria-label={ph} onChange={e => setT(e.target.value)} onKeyDown={e => e.key === "Enter" && ok()} /><button className="yr-plus" disabled={!t.trim()} onClick={ok}>Ajouter</button></div>;
+}
+
+function AjoutObj({ periodes, nom, onAdd }) {
+  const [k, setK] = useState(periodes[0]);
+  return <div className="yr-row yr-ajout-obj"><select value={k} aria-label="Période" onChange={e => setK(e.target.value)}>{periodes.map(p => <option key={p} value={p}>{nom(p)}</option>)}</select><Ajout ph="Ajouter une étape" onAdd={t => onAdd(k, t)} /></div>;
 }
 
 function AjoutKr({ onAdd }) {
