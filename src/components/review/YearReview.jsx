@@ -333,12 +333,15 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
     </div>
   );
 
+  // Une action sert un objectif de l'année, tous à la fois (COMMUN), ou aucun.
+  const COMMUN = "commun", communs = nextAnnuel.length > 1;
+  const cible = p => estAnnuel(p.obj) || (communs && p.obj === COMMUN) ? p.obj : "";
   // Actions du trimestre pour un objectif : le rythme de la semaine, puis mois par mois.
   const colonne = (obj, quand, nom) => (
     <section key={quand} className={quand === "semaine" ? "yr-semaine" : ""}>
       <h4>{nom}</h4>
       <div className="yr-actions">
-        {d.plan.filter(p => p.quand === quand && (estAnnuel(p.obj) ? p.obj : "") === obj).map(p => (
+        {d.plan.filter(p => p.quand === quand && cible(p) === obj).map(p => (
           <div key={p.id} className={`yr-act ${p.fait ? "fait" : ""}`}>
             {quand === "semaine" ? <span aria-hidden="true">↻</span> : <button className="yr-coche" aria-pressed={!!p.fait} aria-label="Fait" onClick={() => edit("plan", p.id, { fait: !p.fait })}>{p.fait ? "✓" : ""}</button>}
             <div><textarea rows={1} value={p.texte} aria-label={`Action, ${nom}`} onChange={e => edit("plan", p.id, { texte: e.target.value, prop: false })} />{proposition("plan", p)}</div>
@@ -483,8 +486,9 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
       return (
         <>
           {!nextAnnuel.length && <p className="yr-rappel">Commence par tes objectifs {next} : le plan se construit à partir d'eux.</p>}
+          {communs && <article className="yr-card yr-t1 yr-commun"><h3>{nextAnnuel.length === 2 ? "Pour mes deux objectifs" : "Pour tous mes objectifs"}</h3>{colonne(COMMUN, "semaine", "Chaque semaine")}</article>}
           {nextAnnuel.map(o => blocT1(o.id, o.titre, t1.filter(t => t.parentId === o.id)))}
-          {(autres.length > 0 || d.plan.some(p => !estAnnuel(p.obj))) && blocT1("", "Le reste", autres)}
+          {(autres.length > 0 || d.plan.some(p => !cible(p))) && blocT1("", "Le reste", autres)}
           <section className="yr-card yr-etape">
             <h3>Le moment où je décide</h3>
             <div className="yr-etape-grille">

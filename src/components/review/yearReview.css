@@ -137,6 +137,9 @@
 .yr-t1 .yr-label { margin: 0; }
 .yr-t1 .yr-lien { justify-self: start; }
 .yr-t1 .yr-titre { font: 800 18px/1.3 var(--font-display); }
+.yr-commun { --commun: #22d3ee; }
+.yr-commun h3, .yr-commun .yr-act > span, .yr-commun .yr-lien { color: var(--commun); }
+.yr-commun h4 { margin-bottom: 10px; }
 .yr-mois { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
 .yr-mois h4 { margin-bottom: 10px; }
 .yr-semaine { grid-column: 1 / -1; }
