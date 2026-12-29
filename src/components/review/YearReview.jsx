@@ -248,7 +248,9 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
     // Chaque habitude est comptée depuis son premier jour validé, pas depuis le 1er janvier.
     const habits = getLS("lp_habits", []).filter(h => !h.archived).flatMap(h => {
       const debut = jours.find(j => habitValidated(h, j));
-      return debut ? habitsPctByHabit([h], jours.filter(j => j >= debut)) : [];
+      if (!debut) return [];
+      const suivis = jours.filter(j => j >= debut);
+      return habitsPctByHabit([h], suivis).map(x => ({ ...x, debut, total: suivis.length, faits: suivis.filter(j => habitValidated(h, j)).length }));
     }).sort((a, b) => b.pct - a.pct);
     return { habits };
   });
@@ -362,7 +364,7 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
         </section>}
       </>
     ) },
-    { part: year, nom: "Domaines de vie", titre: "Où j'en suis, domaine par domaine", aide: "Une note sur 10, puis les faits.", fait: DOMAINES.every(n => d.domaines[n]?.note != null), body: () => DOMAINES.map(nom => {
+    { part: year, nom: "Domaines de vie", titre: "Où j'en suis, domaine par domaine", aide: "Une note sur 10, puis les faits.", fait: DOMAINES.every(n => d.domaines[n]?.note != null), body: () => <>{DOMAINES.map(nom => {
       const v = d.domaines[nom] || {};
       return (
         <section key={nom} className="yr-card">
@@ -377,21 +379,14 @@ export default function YearReview({ year, onClose, onSaved, onGoals }) {
           </div>
         </section>
       );
-    }) },
-    { part: year, nom: "Le bilan", titre: "Ce qui a marché, ce qui a coincé", aide: "Une idée par ligne.", fait: !!(d.win && d.loss), body: () => (
-      <>
-        {d.rappel.text && (
-          <section className="yr-card"><span className="yr-label">Ce que tu avais décidé de changer</span><p>{d.rappel.text}</p>
-            <div className="yr-choices">{["oui", "non"].map(v => <span key={v}>{choix(v === "oui" ? "Je l'ai fait" : "Pas fait", d.rappel.fait === v, v === "oui" ? "ok" : "ko", () => sub("rappel", "fait", d.rappel.fait === v ? "" : v))}</span>)}</div>
-          </section>
-        )}
-        <div className="yr-deux">
-          <Zone label="Ce qui a marché" tone="ok" rows={8} value={d.win} onChange={v => set({ win: v })} />
-          <Zone label="Ce qui a coincé" tone="ko" rows={8} value={d.loss} onChange={v => set({ loss: v })} />
-        </div>
-        {stats.habits.length > 0 && <section className="yr-bloc"><h3>Mes habitudes, depuis que je les suis</h3>{stats.habits.map(h => <div key={h.id} className="yr-kr"><span>{h.name}</span><b>{h.pct}%</b><i style={{ "--p": `${h.pct}%` }} /></div>)}</section>}
-      </>
-    ) },
+    })}
+      {stats.habits.length > 0 && (
+        <section className="yr-card">
+          <h4>Mes habitudes, depuis que je les suis</h4>
+          {stats.habits.map(h => <div key={h.id} className="yr-kr"><span>{h.name} <small>{h.faits} jours sur {h.total}, depuis le {new Date(`${h.debut}T12:00`).toLocaleDateString("fr-FR", { day: "numeric", month: "long" })}</small></span><b>{h.pct}%</b><i style={{ "--p": `${h.pct}%` }} /></div>)}
+        </section>
+      )}
+    </> },
     { part: next, nom: "Le tri", titre: "Je supprime, j'ajuste, je crée", aide: `Ce qui n'entre pas en ${next}, ce qui change, ce qui commence.`, fait: ["supprimer", "ajuster", "creer"].every(k => d.tri[k]), body: () => (
       <div className="yr-trois">
         {[["supprimer", "Je supprime", "ko"], ["ajuster", "J'ajuste", "wait"], ["creer", "Je crée", "ok"]].map(([k, l, t]) => <Zone key={k} label={l} tone={t} rows={8} value={d.tri[k]} onChange={v => sub("tri", k, v)} />)}

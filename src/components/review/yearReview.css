@@ -94,6 +94,7 @@
 .yr-obj.ko { border-color: color-mix(in srgb, var(--ko) 40%, transparent); }
 .yr-kr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px; font-size: 14px; color: var(--c-muted); }
 .yr-kr + .yr-kr { margin-top: 10px; }
+.yr-kr small { margin-left: 8px; font-size: 12px; opacity: .75; }
 .yr-kr b { color: var(--c-text); font-variant-numeric: tabular-nums; }
 .yr-kr i { grid-column: 1 / -1; height: 4px; border-radius: 4px; background: linear-gradient(var(--yr), var(--yr)) 0 / var(--p) 100% no-repeat var(--c-surface-3); }
 .yr-card .yr-alerte { font-size: 13px; line-height: 1.4; color: var(--wait); }
